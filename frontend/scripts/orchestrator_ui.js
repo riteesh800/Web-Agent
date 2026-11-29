@@ -4,6 +4,16 @@ let conversationHistoryRecords = [];
 let activeLiveStreamConnection = null;
 let isTaskRunning = false;
 let isStoppingTask = false;
+let attachedDocumentState = {
+    hasDocument: false,
+    docId: null,
+    filename: '',
+    sizeBytes: 0,
+    lineCount: 0,
+    fieldCount: 0,
+    preview: '',
+    useDocument: false,
+};
 
 function hideTaskHistory() {
     const container = document.getElementById('taskHistoryContainer');
@@ -541,12 +551,252 @@ function appendLogItem(logText, styleFlag = '') {
     consoleArea.scrollTop = consoleArea.scrollHeight;
 }
 
+function isAllowedDocumentFilename(filename) {
+    const lowered = String(filename || '').trim().toLowerCase();
+    return lowered.endsWith('.txt') || lowered.endsWith('.md');
+}
+
+function formatDocumentBytes(sizeBytes) {
+    const bytes = Number(sizeBytes || 0);
+    if (bytes < 1024) return `${bytes} B`;
+    return `${(bytes / 1024).toFixed(1)} KB`;
+}
+
+function showDocumentUploadFeedback(message, isError = false) {
+    const feedbackEl = document.getElementById('documentUploadFeedback');
+    if (!feedbackEl) return;
+    feedbackEl.className = `doc-feedback-msg ${isError ? 'feedback-error' : 'feedback-success'}`;
+    feedbackEl.textContent = message;
+    feedbackEl.style.display = 'block';
+}
+
+function clearDocumentUploadFeedback() {
+    const feedbackEl = document.getElementById('documentUploadFeedback');
+    if (!feedbackEl) return;
+    feedbackEl.style.display = 'none';
+    feedbackEl.textContent = '';
+}
+
+function renderAttachedDocumentPanel() {
+    const toggle = document.getElementById('useAttachedDocToggle');
+    const stateBadge = document.getElementById('docToggleStateBadge');
+    const infoBox = document.getElementById('attachedDocInfoBox');
+    const fileNameEl = document.getElementById('attachedDocFileName');
+    const metaEl = document.getElementById('attachedDocMeta');
+    const previewEl = document.getElementById('attachedDocPreview');
+    const hintEl = document.getElementById('documentModeStatusHint');
+
+    const isOn = Boolean(attachedDocumentState.useDocument);
+    const hasDoc = Boolean(attachedDocumentState.hasDocument);
+
+    if (toggle) {
+        toggle.checked = isOn;
+    }
+    if (stateBadge) {
+        stateBadge.className = `doc-state-badge ${isOn ? 'state-on' : 'state-off'}`;
+        stateBadge.textContent = isOn ? 'ON' : 'OFF';
+    }
+    if (infoBox) {
+        infoBox.style.display = hasDoc ? 'flex' : 'none';
+    }
+    if (hasDoc) {
+        if (fileNameEl) fileNameEl.textContent = attachedDocumentState.filename || 'document.txt';
+        if (metaEl) {
+            const parts = [];
+            if (attachedDocumentState.fieldCount > 0) {
+                parts.push(`${attachedDocumentState.fieldCount} fields`);
+            }
+            parts.push(`${attachedDocumentState.lineCount} lines`);
+            parts.push(formatDocumentBytes(attachedDocumentState.sizeBytes));
+            metaEl.textContent = parts.join(' • ');
+        }
+        if (previewEl) {
+            previewEl.textContent = attachedDocumentState.preview || '';
+        }
+    }
+    if (hintEl) {
+        if (isOn && hasDoc) {
+            hintEl.className = 'doc-mode-hint hint-active';
+            hintEl.textContent = 'Toggle is ON — agent will read this file to fill website details and warn you if anything is missing.';
+        } else if (isOn && !hasDoc) {
+            hintEl.className = 'doc-mode-hint hint-warn';
+            hintEl.textContent = '⚠️ Toggle is ON, but no .txt or .md file is attached yet.';
+        } else {
+            hintEl.className = 'doc-mode-hint';
+            hintEl.textContent = 'Toggle is OFF — agent will not read any document and will fill based on your message.';
+        }
+    }
+}
+
+function applyDocumentStatusFromServer(data) {
+    if (!data || typeof data !== 'object') return;
+    attachedDocumentState = {
+        hasDocument: Boolean(data.has_document),
+        docId: data.doc_id || null,
+        filename: data.filename || '',
+        sizeBytes: Number(data.size_bytes || 0),
+        lineCount: Number(data.line_count || 0),
+        fieldCount: Number(data.field_count || 0),
+        preview: data.preview || '',
+        useDocument: Boolean(data.use_document),
+    };
+    renderAttachedDocumentPanel();
+}
+
+async function fetchAttachedDocumentStatus() {
+    try {
+        const res = await fetch('/api/document');
+        if (!res.ok) return;
+        const data = await res.json();
+        applyDocumentStatusFromServer(data);
+    } catch (err) {
+        console.warn('Failed to fetch document status:', err);
+    }
+}
+
+function triggerDocumentPicker() {
+    const fileInput = document.getElementById('documentFileInput');
+    if (fileInput) {
+        fileInput.value = '';
+        if (typeof fileInput.click === 'function') {
+            fileInput.click();
+        }
+    }
+}
+
+function readFileAsText(file) {
+    if (file && typeof file.text === 'function') {
+        return file.text();
+    }
+    return new Promise((resolve, reject) => {
+        if (typeof FileReader === 'undefined') {
+            reject(new Error('File reading is not supported in this environment.'));
+            return;
+        }
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(reader.error || new Error('Failed to read file.'));
+        reader.readAsText(file);
+    });
+}
+
+async function uploadDocumentFile(file) {
+    clearDocumentUploadFeedback();
+    if (!file) return false;
+
+    if (!isAllowedDocumentFilename(file.name)) {
+        showDocumentUploadFeedback('Only .txt or .md files are supported.', true);
+        return false;
+    }
+
+    let textContent = '';
+    try {
+        textContent = await readFileAsText(file);
+    } catch (readErr) {
+        showDocumentUploadFeedback(`Could not read file: ${readErr.message}`, true);
+        return false;
+    }
+
+    if (!textContent || !textContent.trim()) {
+        showDocumentUploadFeedback('Uploaded document is empty.', true);
+        return false;
+    }
+
+    try {
+        const res = await fetch('/api/document', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                filename: file.name,
+                content: textContent,
+            }),
+        });
+        const packet = await res.json();
+        if (!res.ok || !packet.success) {
+            showDocumentUploadFeedback(packet.error || 'Failed to upload document.', true);
+            return false;
+        }
+        applyDocumentStatusFromServer(packet);
+        showDocumentUploadFeedback(`✔ Attached "${packet.filename}"`, false);
+        return true;
+    } catch (networkErr) {
+        showDocumentUploadFeedback(`Upload error: ${networkErr.message}`, true);
+        return false;
+    }
+}
+
+function handleDocumentFileSelected(event) {
+    const files = event && event.target && event.target.files;
+    if (files && files[0]) {
+        return uploadDocumentFile(files[0]);
+    }
+    return Promise.resolve(false);
+}
+
+async function onDocumentToggleChanged() {
+    const toggle = document.getElementById('useAttachedDocToggle');
+    const enabled = Boolean(toggle && toggle.checked);
+    attachedDocumentState.useDocument = enabled;
+    renderAttachedDocumentPanel();
+
+    try {
+        const res = await fetch('/api/document/toggle', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ enabled }),
+        });
+        if (res.ok) {
+            const data = await res.json();
+            applyDocumentStatusFromServer(data);
+        }
+    } catch (err) {
+        console.warn('Failed to update document toggle state:', err);
+    }
+}
+
+async function removeAttachedDocument() {
+    clearDocumentUploadFeedback();
+    const fileInput = document.getElementById('documentFileInput');
+    if (fileInput) fileInput.value = '';
+    try {
+        const res = await fetch('/api/document', { method: 'DELETE' });
+        if (res.ok) {
+            const data = await res.json();
+            applyDocumentStatusFromServer(data);
+            return;
+        }
+    } catch (err) {
+        console.warn('Failed to clear document on server:', err);
+    }
+    attachedDocumentState.hasDocument = false;
+    attachedDocumentState.docId = null;
+    attachedDocumentState.filename = '';
+    attachedDocumentState.sizeBytes = 0;
+    attachedDocumentState.lineCount = 0;
+    attachedDocumentState.fieldCount = 0;
+    attachedDocumentState.preview = '';
+    renderAttachedDocumentPanel();
+}
+
+function hideMissingInfoWarningCard() {
+    const card = document.getElementById('missingInfoWarningCard');
+    if (card) card.style.display = 'none';
+}
+
 function triggerBrowserWorkflow() {
     const directiveField = document.getElementById('taskDirectiveInputBox');
     const directiveQuery = directiveField.value.trim();
     if (!directiveQuery) {
         alert('Please specify a browsing task before starting.');
         directiveField.focus();
+        return;
+    }
+
+    const useDocToggle = document.getElementById('useAttachedDocToggle');
+    const useDocument = Boolean(useDocToggle ? useDocToggle.checked : attachedDocumentState.useDocument);
+    if (useDocument && !attachedDocumentState.hasDocument) {
+        showDocumentUploadFeedback('Please upload a .txt or .md file first, or turn OFF the toggle.', true);
+        alert('Please upload a .txt or .md document first, or turn OFF "Use attached document to fill details".');
         return;
     }
 
@@ -565,6 +815,7 @@ function triggerBrowserWorkflow() {
     if (verificationCard) {
         verificationCard.style.display = 'none';
     }
+    hideMissingInfoWarningCard();
 
     isStoppingTask = false;
     isTaskRunning = true;
@@ -605,6 +856,7 @@ function triggerBrowserWorkflow() {
     const finishTaskStreamUi = () => {
         const card = document.getElementById('humanVerificationCard');
         if (card) card.style.display = 'none';
+        hideMissingInfoWarningCard();
         if (activeLiveStreamConnection) {
             activeLiveStreamConnection.close();
             activeLiveStreamConnection = null;
@@ -618,7 +870,10 @@ function triggerBrowserWorkflow() {
         refreshHistoryAfterOutcome();
     };
 
-    const connectionUrl = `/api/run?task=${encodeURIComponent(directiveQuery)}&background_mode=${effectiveBackground}&headless=${effectiveBackground}&browser_mode=${useOpenBrowser ? 'attached' : 'isolated'}`;
+    let connectionUrl = `/api/run?task=${encodeURIComponent(directiveQuery)}&background_mode=${effectiveBackground}&headless=${effectiveBackground}&browser_mode=${useOpenBrowser ? 'attached' : 'isolated'}&use_document=${useDocument}`;
+    if (useDocument && attachedDocumentState.docId) {
+        connectionUrl += `&doc_id=${encodeURIComponent(attachedDocumentState.docId)}`;
+    }
     try {
         activeLiveStreamConnection = new EventSource(connectionUrl);
     } catch (streamInitFault) {
@@ -666,9 +921,47 @@ function triggerBrowserWorkflow() {
                     card.style.display = 'none';
                 }
                 appendLogItem(receivedPacket.text || '✔ Verification confirmed. Resuming browser agent...', 'entry-status');
+            } else if (receivedPacket.type === 'missing_info_required') {
+                const card = document.getElementById('missingInfoWarningCard');
+                const fieldsEl = document.getElementById('missingInfoFieldsText');
+                const promptDesc = document.getElementById('missingInfoPromptMessage');
+                const continueBtn = document.getElementById('btnContinueMissingInfo');
+                const missingFields = (receivedPacket.missing_fields || '').trim();
+                const detailsText = (receivedPacket.details || '').trim();
+
+                if (fieldsEl) {
+                    if (missingFields) {
+                        fieldsEl.style.display = 'block';
+                        fieldsEl.textContent = `Missing field(s): ${missingFields}`;
+                    } else {
+                        fieldsEl.style.display = 'none';
+                        fieldsEl.textContent = '';
+                    }
+                }
+                if (promptDesc) {
+                    const extra = detailsText ? `<br><span>${escapeHtml(detailsText)}</span>` : '';
+                    promptDesc.innerHTML = `I don't know this information. Please enter it there in <strong>Microsoft Edge</strong> and press <strong>Continue</strong> — I will continue my work.${extra}`;
+                }
+                if (continueBtn) {
+                    continueBtn.disabled = false;
+                    continueBtn.innerHTML = '<span>▶ Continue</span>';
+                }
+                if (card) {
+                    card.style.display = 'block';
+                    card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                }
+                const fieldPrefix = missingFields ? `[${missingFields}] ` : '';
+                appendLogItem(
+                    `⚠️ [Missing Info] ${fieldPrefix}I don't know this information. Please enter it there and press Continue — I will continue my work.`,
+                    'entry-warn'
+                );
+            } else if (receivedPacket.type === 'missing_info_completed') {
+                hideMissingInfoWarningCard();
+                appendLogItem(receivedPacket.text || '▶ Continue clicked — resuming browser agent...', 'entry-status');
             } else if (receivedPacket.type === 'result') {
                 const card = document.getElementById('humanVerificationCard');
                 if (card) card.style.display = 'none';
+                hideMissingInfoWarningCard();
                 retainedResearchOutput = receivedPacket.text;
                 summaryDisplayCard.style.display = 'flex';
                 summaryContentContainer.innerHTML = marked.parse(receivedPacket.text);
@@ -684,11 +977,13 @@ function triggerBrowserWorkflow() {
             } else if (receivedPacket.type === 'stopped') {
                 const card = document.getElementById('humanVerificationCard');
                 if (card) card.style.display = 'none';
+                hideMissingInfoWarningCard();
                 appendLogItem(`🛑 ${receivedPacket.text || 'Task and browser agent stopped by user.'}`, 'entry-err');
                 refreshHistoryAfterOutcome();
             } else if (receivedPacket.type === 'error' || receivedPacket.type === 'api_limit') {
                 const card = document.getElementById('humanVerificationCard');
                 if (card) card.style.display = 'none';
+                hideMissingInfoWarningCard();
                 appendLogItem(receivedPacket.text, 'entry-err');
                 refreshHistoryAfterOutcome();
             } else if (receivedPacket.type === 'done') {
@@ -718,6 +1013,7 @@ async function stopBrowserWorkflow() {
     if (verificationCard) {
         verificationCard.style.display = 'none';
     }
+    hideMissingInfoWarningCard();
     if (stopTaskButton) {
         stopTaskButton.disabled = true;
         stopTaskButton.innerHTML = '<span>⏳ Stopping...</span>';
@@ -797,6 +1093,36 @@ async function confirmVerificationDone() {
         if (confirmBtn) {
             confirmBtn.disabled = false;
             confirmBtn.innerHTML = '<span>✔ Done (Continue Task)</span>';
+        }
+    }
+}
+
+async function continueMissingInfo() {
+    const continueBtn = document.getElementById('btnContinueMissingInfo');
+    if (continueBtn) {
+        continueBtn.disabled = true;
+        continueBtn.innerHTML = '<span>⏳ Continuing...</span>';
+    }
+
+    try {
+        const res = await fetch('/api/continue-missing-info', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({}),
+        });
+        const packet = await res.json();
+        if (res.ok && packet.success) {
+            appendLogItem(`▶ ${packet.message || 'Continue confirmed. Resuming browser agent...'}`, 'entry-status');
+            hideMissingInfoWarningCard();
+        } else {
+            appendLogItem(`Notice: ${packet.message || 'Agent not currently waiting for missing info.'}`, 'entry-warn');
+            hideMissingInfoWarningCard();
+        }
+    } catch (networkFault) {
+        appendLogItem(`Failed to resume agent: ${networkFault.message}`, 'entry-err');
+        if (continueBtn) {
+            continueBtn.disabled = false;
+            continueBtn.innerHTML = '<span>▶ Continue</span>';
         }
     }
 }
@@ -930,7 +1256,33 @@ async function sendUserQuery() {
 document.addEventListener('DOMContentLoaded', () => {
     fetchEnvKeys();
     fetchTaskHistory();
+    fetchAttachedDocumentStatus();
     onOpenBrowserModeChanged();
+
+    const dropZone = document.getElementById('documentDropZone');
+    if (dropZone && dropZone.addEventListener) {
+        dropZone.addEventListener('keydown', (evt) => {
+            if (evt.key === 'Enter' || evt.key === ' ') {
+                evt.preventDefault();
+                triggerDocumentPicker();
+            }
+        });
+        dropZone.addEventListener('dragover', (evt) => {
+            evt.preventDefault();
+            if (dropZone.classList) dropZone.classList.add('drag-over');
+        });
+        dropZone.addEventListener('dragleave', () => {
+            if (dropZone.classList) dropZone.classList.remove('drag-over');
+        });
+        dropZone.addEventListener('drop', (evt) => {
+            evt.preventDefault();
+            if (dropZone.classList) dropZone.classList.remove('drag-over');
+            const files = evt.dataTransfer && evt.dataTransfer.files;
+            if (files && files[0]) {
+                uploadDocumentFile(files[0]);
+            }
+        });
+    }
 
     if (typeof window !== 'undefined' && window.addEventListener) {
         window.addEventListener('focus', () => {

@@ -4,7 +4,7 @@ import json
 import logging
 import threading
 import webbrowser
-from typing import Any
+from typing import Any, Optional
 
 import uvicorn
 from starlette.applications import Starlette
@@ -20,6 +20,12 @@ from agent_core.provider_failover import (
     construct_agent_llm,
     analyze_provider_exception,
     execute_dialogue_query,
+)
+from agent_core.document_context import (
+    AttachedDocumentStore,
+    MissingInfoCoordinator,
+    build_document_guided_directives,
+    format_attached_document_block,
 )
 from agent_core.navigation_driver import (
     BrowserSessionManager,
@@ -234,6 +240,74 @@ async def resume_verification_action(incoming_call):
         return JSONResponse({"error": str(caught_fault)}, status_code=500)
 
 
+async def continue_missing_info_action(incoming_call):
+    try:
+        coordinator = MissingInfoCoordinator.get_coordinator()
+        resumed = coordinator.resolve_continue()
+        if resumed:
+            return JSONResponse({
+                "success": True,
+                "message": "Continue confirmed. Resuming browser agent...",
+            })
+        return JSONResponse({
+            "success": False,
+            "message": "No active missing-information pause found.",
+        }, status_code=200)
+    except Exception as caught_fault:
+        return JSONResponse({"error": str(caught_fault)}, status_code=500)
+
+
+async def get_document_status_action(incoming_call):
+    return JSONResponse(
+        AttachedDocumentStore.get_store().get_status(),
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
+    )
+
+
+async def upload_document_action(incoming_call):
+    try:
+        content_type = (incoming_call.headers.get("content-type") or "").lower()
+        filename = ""
+        raw_payload: bytes | str = ""
+
+        if "multipart/form-data" in content_type:
+            form_data = await incoming_call.form()
+            uploaded_file = form_data.get("file")
+            if uploaded_file is None or not hasattr(uploaded_file, "read"):
+                return JSONResponse({"success": False, "error": "No document file provided."}, status_code=400)
+            filename = getattr(uploaded_file, "filename", "") or ""
+            raw_payload = await uploaded_file.read()
+        else:
+            payload_dict = await incoming_call.json()
+            filename = str(payload_dict.get("filename", "") or "")
+            raw_payload = str(payload_dict.get("content", "") or "")
+
+        status = AttachedDocumentStore.get_store().set_document(filename, raw_payload)
+        return JSONResponse({"success": True, **status})
+    except ValueError as validation_err:
+        return JSONResponse({"success": False, "error": str(validation_err)}, status_code=400)
+    except Exception as caught_fault:
+        return JSONResponse({"success": False, "error": str(caught_fault)}, status_code=500)
+
+
+async def delete_document_action(incoming_call):
+    try:
+        status = AttachedDocumentStore.get_store().clear_document()
+        return JSONResponse({"success": True, **status})
+    except Exception as caught_fault:
+        return JSONResponse({"success": False, "error": str(caught_fault)}, status_code=500)
+
+
+async def toggle_document_mode_action(incoming_call):
+    try:
+        payload_dict = await incoming_call.json()
+        enabled = bool(payload_dict.get("enabled", False))
+        status = AttachedDocumentStore.get_store().set_use_document(enabled)
+        return JSONResponse({"success": True, **status})
+    except Exception as caught_fault:
+        return JSONResponse({"success": False, "error": str(caught_fault)}, status_code=500)
+
+
 async def stop_browser_task_action(incoming_call):
     try:
         task_coordinator = TaskExecutionCoordinator.get_coordinator()
@@ -260,12 +334,25 @@ async def browser_agent_stream(incoming_call):
     use_open_flag = incoming_call.query_params.get("use_open_browser", "false").lower() == "true"
     browser_mode = "attached" if use_open_flag else normalize_browser_mode(incoming_call.query_params.get("browser_mode"))
     effective_background = False if browser_mode == "attached" else is_background
+    use_doc_param = incoming_call.query_params.get("use_document")
+    doc_id_param = (incoming_call.query_params.get("doc_id") or "").strip() or None
+    doc_store = AttachedDocumentStore.get_store()
+    run_use_document = (use_doc_param or "false").lower() == "true"
+    if use_doc_param is not None:
+        doc_store.set_use_document(run_use_document)
 
     if not goal_directive:
         async def _missing_goal_stream():
             yield f"data: {json.dumps({'type': 'error', 'text': 'Task directive is required'})}\n\n"
             yield f"data: {json.dumps({'type': 'done'})}\n\n"
         return StreamingResponse(_missing_goal_stream(), media_type="text/event-stream")
+
+    active_doc = doc_store.get_active_document(expected_doc_id=doc_id_param) if run_use_document else None
+    if run_use_document and active_doc is None:
+        async def _missing_doc_stream():
+            yield f"data: {json.dumps({'type': 'error', 'text': 'Attached document mode is ON, but no .txt or .md document is currently uploaded. Please upload a document or turn the toggle OFF.'})}\n\n"
+            yield f"data: {json.dumps({'type': 'done'})}\n\n"
+        return StreamingResponse(_missing_doc_stream(), media_type="text/event-stream")
 
     stream_queue = asyncio.Queue()
     event_loop_ref = asyncio.get_running_loop()
@@ -277,6 +364,8 @@ async def browser_agent_stream(incoming_call):
 
     coordinator = HumanVerificationCoordinator.get_coordinator()
     coordinator.reset()
+    missing_info_coordinator = MissingInfoCoordinator.get_coordinator()
+    missing_info_coordinator.reset()
 
     task_coordinator = TaskExecutionCoordinator.get_coordinator()
     run_id, stop_event = task_coordinator.begin_run()
@@ -292,6 +381,42 @@ async def browser_agent_stream(incoming_call):
             pass
 
     coordinator.register_listener(_on_verification_signal)
+    missing_info_coordinator.register_listener(_on_verification_signal)
+
+    def _on_doc_toggle_changed(new_enabled: bool):
+        msg = (
+            "📄 Attached document mode turned ON — upcoming form fields will use the attached document."
+            if new_enabled
+            else "📄 Attached document mode turned OFF — continuing normally without reading the attached document."
+        )
+        try:
+            event_loop_ref.call_soon_threadsafe(stream_queue.put_nowait, msg)
+        except Exception:
+            pass
+
+    doc_store.register_toggle_listener(_on_doc_toggle_changed)
+
+    def _live_doc_context_hook() -> Optional[str]:
+        current_enabled = doc_store.is_enabled()
+        if current_enabled == run_use_document:
+            return None
+        if not current_enabled:
+            return (
+                "[LIVE SETTING UPDATE: User turned OFF 'Use attached document to fill details'. "
+                "Stop using any attached document and do NOT pause for missing document info; "
+                "fill remaining fields normally based on the task message.]"
+            )
+        snapshot = doc_store.get_document_snapshot()
+        if not snapshot:
+            return None
+        return (
+            "[LIVE SETTING UPDATE: User turned ON 'Use attached document to fill details'. "
+            "Use the attached document below (or explicit task instructions) to answer website form questions. "
+            "Do NOT guess or invent missing values; if a question is NOT answered in this document, "
+            "fill known fields first and immediately call `pause_for_human_verification` with reason starting "
+            "with `MISSING_DOC_INFO: ` followed by the missing field names.]\n"
+            + format_attached_document_block(snapshot["filename"], snapshot["content"])
+        )
 
     def _format_stream_packet(packet: Any) -> str:
         if isinstance(packet, dict) and packet.get("__custom_event__"):
@@ -332,14 +457,20 @@ async def browser_agent_stream(incoming_call):
                     pass
 
             async def _execute_pipeline():
+                llm_kwargs: dict[str, Any] = {
+                    "on_model_event": _publish_model_event,
+                    "stop_event": stop_event,
+                    "task_goal": goal_directive,
+                    "persist_history": True,
+                }
+                if run_use_document or doc_store.get_document_snapshot() is not None:
+                    llm_kwargs["dynamic_context_hook"] = _live_doc_context_hook
+
                 llm_task = asyncio.create_task(
                     asyncio.to_thread(
                         construct_agent_llm,
                         _publish_status,
-                        on_model_event=_publish_model_event,
-                        stop_event=stop_event,
-                        task_goal=goal_directive,
-                        persist_history=True,
+                        **llm_kwargs,
                     )
                 )
                 if browser_mode == "attached":
@@ -383,14 +514,29 @@ async def browser_agent_stream(incoming_call):
                         "step": 1,
                         "text": f"🤖 [Model Active] {active_info['provider_label']} ({active_info['model']}) — starting execution",
                     })
-                verification_controller = build_verification_controller()
+                if run_use_document and active_doc is not None:
+                    _publish_status(
+                        f"📄 Attached document active: {active_doc['filename']} "
+                        f"({active_doc['field_count']} fields, {active_doc['line_count']} lines)"
+                    )
+                    verification_controller = build_verification_controller(
+                        include_document_tools=True,
+                    )
+                    system_extension = build_document_guided_directives(
+                        BROWSER_SPEED_DIRECTIVES,
+                        active_doc["filename"],
+                        active_doc["content"],
+                    )
+                else:
+                    verification_controller = build_verification_controller()
+                    system_extension = BROWSER_SPEED_DIRECTIVES
 
                 navigation_agent = Agent(
                     task=goal_directive,
                     llm=llm_runtime,
                     browser=browser_handle,
                     controller=verification_controller,
-                    extend_system_message=BROWSER_SPEED_DIRECTIVES,
+                    extend_system_message=system_extension,
                     reasoning="low",
                     highlight_actions=False,
                     mode="ultrafast",
@@ -494,7 +640,11 @@ async def browser_agent_stream(incoming_call):
                     else:
                         yield f"data: {json.dumps({'type': 'error', 'text': str(caught_fault)})}\n\n"
         finally:
+            coordinator.register_listener(None)
             coordinator.reset()
+            missing_info_coordinator.register_listener(None)
+            missing_info_coordinator.reset()
+            doc_store.register_toggle_listener(None)
             task_coordinator.finish_run(run_id)
             agent_logger_handle.removeHandler(collector_broker)
             yield f"data: {json.dumps({'type': 'done'})}\n\n"
@@ -553,6 +703,11 @@ def build_server_app() -> Starlette:
         Route("/api/run", browser_agent_stream, methods=["GET"]),
         Route("/api/stop", stop_browser_task_action, methods=["POST"]),
         Route("/api/resume-verification", resume_verification_action, methods=["POST"]),
+        Route("/api/continue-missing-info", continue_missing_info_action, methods=["POST"]),
+        Route("/api/document", get_document_status_action, methods=["GET"]),
+        Route("/api/document", upload_document_action, methods=["POST"]),
+        Route("/api/document", delete_document_action, methods=["DELETE"]),
+        Route("/api/document/toggle", toggle_document_mode_action, methods=["POST"]),
         Route("/api/chat", dialogue_turn_action, methods=["POST"]),
         Route("/api/keys", get_keys_action, methods=["GET"]),
         Route("/api/history", get_task_history_action, methods=["GET"]),

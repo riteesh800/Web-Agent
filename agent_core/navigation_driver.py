@@ -13,6 +13,7 @@ from urllib.parse import urlparse
 from browser_use import Agent, Browser, Controller
 from browser_use.agent.loop import last_text
 
+from .document_context import AttachedDocumentStore, MissingInfoCoordinator
 from .provider_failover import construct_agent_llm, analyze_provider_exception
 
 _LAST_INSPECT_OPEN_TS: float = 0.0
@@ -151,6 +152,7 @@ class TaskExecutionCoordinator:
         """Immediately halt the running agent task, clear any verification wait, and close the browser session."""
         has_active_work = self.is_running or (self.active_task is not None and not self.active_task.done())
         HumanVerificationCoordinator.get_coordinator().reset()
+        MissingInfoCoordinator.get_coordinator().reset()
 
         if not has_active_work:
             return False
@@ -184,13 +186,17 @@ class TaskExecutionCoordinator:
     def reset(self):
         if self.active_task is not None and not self.active_task.done():
             self.active_task.cancel()
+        MissingInfoCoordinator.get_coordinator().reset()
         self.is_running = False
         self.stop_requested = False
         self.active_task = None
         self.stop_event = None
 
 
-def build_verification_controller() -> Controller:
+def build_verification_controller(
+    include_document_tools: bool = False,
+    expected_doc_id: Optional[str] = None,
+) -> Controller:
     controller = Controller()
 
     @controller.action(
@@ -201,8 +207,49 @@ def build_verification_controller() -> Controller:
         )
     )
     async def pause_for_human_verification(reason: str = "CAPTCHA or security challenge detected") -> str:
+        if (reason or "").strip().startswith("MISSING_DOC_INFO:") and AttachedDocumentStore.get_store().is_enabled():
+            missing = reason.split(":", 1)[1].strip()
+            return await MissingInfoCoordinator.get_coordinator().pause_for_missing_info(missing_fields=missing)
         coordinator = HumanVerificationCoordinator.get_coordinator()
         return await coordinator.pause_for_verification(reason)
+
+    if include_document_tools:
+        @controller.action(
+            description=(
+                "Read the user's attached .txt or .md document to get exact details for answering website "
+                "questions and filling forms. Only returns document content while Attached Document Mode is ON."
+            )
+        )
+        async def read_attached_document() -> str:
+            store = AttachedDocumentStore.get_store()
+            if not store.is_enabled():
+                return (
+                    "Attached document mode is currently OFF. Do NOT use any attached document; "
+                    "fill remaining fields normally based on the task message."
+                )
+            doc = store.get_active_document(expected_doc_id=expected_doc_id)
+            if not doc:
+                return "No attached document is currently loaded."
+            return f"Attached file: {doc['filename']}\n\n{doc['content']}"
+
+        @controller.action(
+            description=(
+                "Pause execution and warn the user in the frontend UI when the website asks a question or requires "
+                "form information that is NOT present in the attached document (and not given in the task message). "
+                "Do NOT invent or guess answers. First fill known fields, then call this tool with missing_fields."
+            )
+        )
+        async def pause_for_missing_document_info(missing_fields: str = "", details: str = "") -> str:
+            store = AttachedDocumentStore.get_store()
+            if not store.is_enabled():
+                return (
+                    "Attached document mode is currently OFF; do not pause for missing document info and "
+                    "proceed normally based on the task message."
+                )
+            return await MissingInfoCoordinator.get_coordinator().pause_for_missing_info(
+                missing_fields=missing_fields,
+                details=details,
+            )
 
     return controller
 

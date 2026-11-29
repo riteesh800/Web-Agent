@@ -651,6 +651,7 @@ class ResilientModelBridge(WrapperModel):
         task_goal: str = "",
         persist_history: bool = False,
         exhaustion_backoff_s: float = 0.0,
+        dynamic_context_hook: Optional[Callable[[], Optional[str]]] = None,
     ):
         if providers:
             slot_list = list(providers)
@@ -701,6 +702,7 @@ class ResilientModelBridge(WrapperModel):
         self.primary_cooldown_s = primary_cooldown_s
         self.stop_event = stop_event
         self.exhaustion_backoff_s = exhaustion_backoff_s
+        self.dynamic_context_hook = dynamic_context_hook
 
         self._active_index: int = 0
         self._last_succeeded_provider: Optional[str] = None
@@ -976,6 +978,23 @@ class ResilientModelBridge(WrapperModel):
         errors: List[Tuple[str, str, Exception]] = []
         max_rounds = 2 if self.exhaustion_backoff_s > 0 else 1
 
+        effective_messages = message_sequence
+        if self.dynamic_context_hook is not None and message_sequence:
+            try:
+                live_notice = self.dynamic_context_hook()
+            except Exception:
+                live_notice = None
+            if live_notice:
+                effective_messages = list(message_sequence)
+                last_msg = effective_messages[-1]
+                if isinstance(last_msg, ModelRequest):
+                    effective_messages[-1] = replace(
+                        last_msg,
+                        parts=[*last_msg.parts, UserPromptPart(live_notice)],
+                    )
+                else:
+                    effective_messages.append(ModelRequest(parts=[UserPromptPart(live_notice)]))
+
         for round_num in range(max_rounds):
             now_ts = time.monotonic()
             candidate_indices = self._select_candidate_indices(now_ts)
@@ -1002,7 +1021,7 @@ class ResilientModelBridge(WrapperModel):
                 try:
                     used_name, used_model, verdict = await self._invoke_slot_with_repairs(
                         slot,
-                        message_sequence,
+                        effective_messages,
                         tuning_params,
                         call_parameters,
                         switched=switched_from_prior,
@@ -1214,6 +1233,7 @@ def construct_agent_llm(
     stop_event: Optional[asyncio.Event] = None,
     task_goal: str = "",
     persist_history: bool = True,
+    dynamic_context_hook: Optional[Callable[[], Optional[str]]] = None,
 ) -> Any:
     gemini_credential = ConfigRegistry.lookup_secret("GOOGLE_API_KEY", "GEMINI_API_KEY")
     groq_credential = ConfigRegistry.lookup_secret("GROQ_API_KEY")
@@ -1280,6 +1300,7 @@ def construct_agent_llm(
             task_goal=task_goal,
             persist_history=persist_history,
             exhaustion_backoff_s=5.0,
+            dynamic_context_hook=dynamic_context_hook,
         )
 
     if openai_credential:

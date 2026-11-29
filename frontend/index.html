@@ -6,7 +6,7 @@
     <title>Web Agent - Autonomous Browser & AI Assistant</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/static/styles/theme.css?v=7">
+    <link rel="stylesheet" href="/static/styles/theme.css?v=8">
     <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
 </head>
 <body>
@@ -92,18 +92,69 @@
             </div>
         </div>
 
-        <nav class="mode-navigation">
-            <button class="nav-button active" id="tabBrowserController" onclick="switchApplicationView('browser')">
-                <span>🌐 Browser Agent</span>
-                <span class="nav-badge badge-edge">Edge Automation</span>
-            </button>
-            <button class="nav-button" id="tabChatController" onclick="switchApplicationView('chat')">
-                <span>💬 AI Chatbot</span>
-                <span class="nav-badge badge-ai">Conversational AI</span>
-            </button>
-        </nav>
+        <div class="workspace-body">
+            <aside class="left-document-sidebar" id="documentSidebarPanel" aria-label="Document Upload Panel">
+                <div class="card doc-sidebar-card">
+                    <div class="doc-sidebar-header">
+                        <div class="doc-sidebar-title-group">
+                            <span class="doc-sidebar-icon">📄</span>
+                            <div>
+                                <h2 class="doc-sidebar-title">Document Details</h2>
+                                <p class="doc-sidebar-sub">Upload a <code>.txt</code> or <code>.md</code> file</p>
+                            </div>
+                        </div>
+                    </div>
 
-        <main id="viewBrowserSection" class="view-panel">
+                    <div class="doc-toggle-row">
+                        <div class="doc-toggle-copy">
+                            <span class="doc-toggle-label">Use attached document to fill details</span>
+                            <span id="docToggleStateBadge" class="doc-state-badge state-off">OFF</span>
+                        </div>
+                        <label class="doc-switch" title="Turn ON to fill website questions from the attached .txt or .md file">
+                            <input type="checkbox" id="useAttachedDocToggle" onchange="onDocumentToggleChanged()">
+                            <span class="doc-switch-slider"></span>
+                        </label>
+                    </div>
+
+                    <div id="documentDropZone" class="doc-dropzone" onclick="triggerDocumentPicker()" tabindex="0" role="button" aria-label="Upload .txt or .md document">
+                        <input type="file" id="documentFileInput" accept=".txt,.md" style="display:none;" onchange="handleDocumentFileSelected(event)">
+                        <div class="doc-dropzone-icon">📁</div>
+                        <div class="doc-dropzone-text">Click or drop <strong>.txt</strong> / <strong>.md</strong> file</div>
+                        <div class="doc-dropzone-hint">Only .txt and .md files accepted</div>
+                    </div>
+
+                    <div id="documentUploadFeedback" class="doc-feedback-msg" style="display:none;"></div>
+
+                    <div id="attachedDocInfoBox" class="attached-doc-box" style="display:none;">
+                        <div class="attached-doc-header">
+                            <div class="attached-doc-meta-wrap">
+                                <span id="attachedDocFileName" class="attached-doc-name"></span>
+                                <span id="attachedDocMeta" class="attached-doc-meta"></span>
+                            </div>
+                            <button type="button" id="btnRemoveAttachedDoc" class="btn btn-danger-subtle doc-remove-btn" onclick="removeAttachedDocument()" title="Remove attached document">✕ Remove</button>
+                        </div>
+                        <pre id="attachedDocPreview" class="doc-preview-box"></pre>
+                    </div>
+
+                    <p id="documentModeStatusHint" class="doc-mode-hint">
+                        Toggle is OFF — agent will not read any document and will fill based on your message.
+                    </p>
+                </div>
+            </aside>
+
+            <div class="workspace-main-column">
+                <nav class="mode-navigation">
+                    <button class="nav-button active" id="tabBrowserController" onclick="switchApplicationView('browser')">
+                        <span>🌐 Browser Agent</span>
+                        <span class="nav-badge badge-edge">Edge Automation</span>
+                    </button>
+                    <button class="nav-button" id="tabChatController" onclick="switchApplicationView('chat')">
+                        <span>💬 AI Chatbot</span>
+                        <span class="nav-badge badge-ai">Conversational AI</span>
+                    </button>
+                </nav>
+
+                <main id="viewBrowserSection" class="view-panel">
             <div class="card">
                 <label for="taskDirectiveInputBox" class="panel-label">
                     <span>Enter Browsing & Research Directive</span>
@@ -185,6 +236,28 @@
                     <div class="verification-actions">
                         <button type="button" id="btnConfirmVerification" class="btn btn-verification-confirm" onclick="confirmVerificationDone()">
                             <span>✔ Done (Continue Task)</span>
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Missing Document Information Warning Card -->
+            <div class="card missing-info-card" id="missingInfoWarningCard" style="display:none;">
+                <div class="missing-info-badge">
+                    <span>⚠️</span>
+                    <span>Missing Information Warning</span>
+                </div>
+                <div class="verification-body">
+                    <div class="verification-info">
+                        <h3 class="verification-title">Question Not Found in Attached Document</h3>
+                        <p class="missing-info-fields" id="missingInfoFieldsText" style="display:none;"></p>
+                        <p class="verification-desc" id="missingInfoPromptMessage">
+                            I don't know this information. Please enter it there in <strong>Microsoft Edge</strong> and press <strong>Continue</strong> — I will continue my work.
+                        </p>
+                    </div>
+                    <div class="verification-actions">
+                        <button type="button" id="btnContinueMissingInfo" class="btn btn-missing-info-continue" onclick="continueMissingInfo()">
+                            <span>▶ Continue</span>
                         </button>
                     </div>
                 </div>
@@ -280,8 +353,10 @@
                 </div>
             </div>
         </main>
+            </div>
+        </div>
     </div>
 
-    <script src="/static/scripts/orchestrator_ui.js?v=7"></script>
+    <script src="/static/scripts/orchestrator_ui.js?v=8"></script>
 </body>
 </html>

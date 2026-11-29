@@ -11,6 +11,11 @@ from .navigation_driver import (
     HumanVerificationCoordinator,
     build_verification_controller,
 )
+from .document_context import (
+    AttachedDocumentStore,
+    MissingInfoCoordinator,
+    build_document_guided_directives,
+)
 
 __all__ = [
     "ConsoleLogCollector",
@@ -22,4 +27,7 @@ __all__ = [
     "BROWSER_SPEED_DIRECTIVES",
     "HumanVerificationCoordinator",
     "build_verification_controller",
+    "AttachedDocumentStore",
+    "MissingInfoCoordinator",
+    "build_document_guided_directives",
 ]
