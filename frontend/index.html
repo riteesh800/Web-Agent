@@ -6,7 +6,7 @@
     <title>Web Agent - Autonomous Browser & AI Assistant</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/static/styles/theme.css?v=6">
+    <link rel="stylesheet" href="/static/styles/theme.css?v=7">
     <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
 </head>
 <body>
@@ -27,8 +27,11 @@
                 <div class="pill pill-edge">
                     <span>✔</span> Microsoft Edge
                 </div>
-                <div class="pill pill-multi">
-                    <span>⚡</span> Tri-Engine (OpenRouter ➔ Gemini ➔ Groq)
+                <div class="pill pill-multi" id="engineChainPill" title="Automatic multi-engine failover chain">
+                    <span>⚡</span> Tri-Engine (Gemini ➔ Groq ➔ OpenRouter)
+                </div>
+                <div class="pill pill-model-active provider-standby" id="activeModelPill" title="Currently active AI model">
+                    <span>🤖</span> <span id="activeModelPillText">Model: Standby</span>
                 </div>
             </div>
         </header>
@@ -193,7 +196,10 @@
                         <div class="indicator-pulse"></div>
                         <span>Live Browser Agent Logs</span>
                     </div>
-                    <button class="btn btn-subtle" onclick="flushTerminalScreen()">Clear</button>
+                    <div class="terminal-meta-actions">
+                        <span id="liveActiveModelBadge" class="model-live-badge provider-standby" title="Model currently executing browser steps">Model: Standby</span>
+                        <button class="btn btn-subtle" onclick="flushTerminalScreen()">Clear</button>
+                    </div>
                 </div>
                 <div class="terminal-body" id="logsDisplaySection"></div>
             </div>
@@ -276,6 +282,6 @@
         </main>
     </div>
 
-    <script src="/static/scripts/orchestrator_ui.js?v=6"></script>
+    <script src="/static/scripts/orchestrator_ui.js?v=7"></script>
 </body>
 </html>

@@ -1,4 +1,5 @@
 import asyncio
+import inspect
 import json
 import logging
 import threading
@@ -15,6 +16,7 @@ from core_config.environment_loader import ConfigRegistry, VaultManager
 from core_config.history_db import TaskHistoryDatabase
 from agent_core.stream_collector import ConsoleLogCollector
 from agent_core.provider_failover import (
+    ResilientModelBridge,
     construct_agent_llm,
     analyze_provider_exception,
     execute_dialogue_query,
@@ -293,8 +295,9 @@ async def browser_agent_stream(incoming_call):
 
     def _format_stream_packet(packet: Any) -> str:
         if isinstance(packet, dict) and packet.get("__custom_event__"):
-            evt_type = packet.get("type", "verification_required")
-            return f"data: {json.dumps({'type': evt_type, 'reason': packet.get('reason', '')})}\n\n"
+            payload = {k: v for k, v in packet.items() if k != "__custom_event__"}
+            payload.setdefault("type", "verification_required")
+            return f"data: {json.dumps(payload)}\n\n"
         return f"data: {json.dumps({'type': 'log', 'text': str(packet)})}\n\n"
 
     async def _is_client_disconnected() -> bool:
@@ -319,8 +322,26 @@ async def browser_agent_stream(incoming_call):
                 except Exception:
                     pass
 
+            def _publish_model_event(evt_dict: dict):
+                try:
+                    event_loop_ref.call_soon_threadsafe(
+                        stream_queue.put_nowait,
+                        {"__custom_event__": True, **evt_dict},
+                    )
+                except Exception:
+                    pass
+
             async def _execute_pipeline():
-                llm_task = asyncio.create_task(asyncio.to_thread(construct_agent_llm, _publish_status))
+                llm_task = asyncio.create_task(
+                    asyncio.to_thread(
+                        construct_agent_llm,
+                        _publish_status,
+                        on_model_event=_publish_model_event,
+                        stop_event=stop_event,
+                        task_goal=goal_directive,
+                        persist_history=True,
+                    )
+                )
                 if browser_mode == "attached":
                     await ensure_edge_debugging_ready(
                         on_status=_publish_status,
@@ -344,6 +365,24 @@ async def browser_agent_stream(incoming_call):
                     ):
                         await browser_handle.start()
                 llm_runtime = await llm_task
+                if llm_runtime is None and not ConfigRegistry.lookup_secret("BROWSER_USE_API_KEY"):
+                    raise ValueError(
+                        "No AI provider API keys configured (Gemini, Groq, or OpenRouter). "
+                        "Open API settings in the top bar to save a key."
+                    )
+                if isinstance(llm_runtime, ResilientModelBridge):
+                    active_info = llm_runtime.get_active_info()
+                    llm_runtime._initial_event_emitted = True
+                    _publish_model_event({
+                        "type": "model_status",
+                        "status": "active",
+                        "provider": active_info["provider"],
+                        "provider_label": active_info["provider_label"],
+                        "model": active_info["model"],
+                        "switch_count": active_info["switch_count"],
+                        "step": 1,
+                        "text": f"🤖 [Model Active] {active_info['provider_label']} ({active_info['model']}) — starting execution",
+                    })
                 verification_controller = build_verification_controller()
 
                 navigation_agent = Agent(
@@ -357,9 +396,19 @@ async def browser_agent_stream(incoming_call):
                     mode="ultrafast",
                     judge=False,
                 )
-                if getattr(llm_runtime, "secondary_engine", None) is not None:
+                if isinstance(llm_runtime, ResilientModelBridge) or getattr(llm_runtime, "secondary_engine", None) is not None:
                     navigation_agent._preflighted = True
-                return await navigation_agent.run()
+
+                run_kwargs: dict[str, Any] = {}
+                try:
+                    run_params = inspect.signature(navigation_agent.run).parameters
+                    if "max_steps" in run_params:
+                        run_kwargs["max_steps"] = max(1, int(ConfigRegistry.read_numeric_setting("AGENT_MAX_STEPS", 300)))
+                    if "timeout" in run_params:
+                        run_kwargs["timeout"] = max(30.0, float(ConfigRegistry.read_numeric_setting("AGENT_MAX_TIMEOUT", 3600.0)))
+                except Exception:
+                    pass
+                return await navigation_agent.run(**run_kwargs)
 
             async_worker = asyncio.create_task(_execute_pipeline())
             task_coordinator.attach_task(run_id, async_worker)
@@ -480,15 +529,18 @@ async def open_edge_inspect_action(incoming_call):
 
 async def system_readiness_check(incoming_call):
     ConfigRegistry.sync_environment()
+    providers = {
+        "openrouter": bool(ConfigRegistry.lookup_secret("OPENROUTER_API_KEY")),
+        "gemini": bool(ConfigRegistry.lookup_secret("GOOGLE_API_KEY", "GEMINI_API_KEY")),
+        "groq": bool(ConfigRegistry.lookup_secret("GROQ_API_KEY")),
+        "openai": bool(ConfigRegistry.lookup_secret("OPENAI_API_KEY")),
+        "anthropic": bool(ConfigRegistry.lookup_secret("ANTHROPIC_API_KEY")),
+    }
+    active_chain = [name for name in ("gemini", "groq", "openrouter") if providers.get(name)]
     return JSONResponse({
         "status": "online",
-        "providers": {
-            "openrouter": bool(ConfigRegistry.lookup_secret("OPENROUTER_API_KEY")),
-            "gemini": bool(ConfigRegistry.lookup_secret("GOOGLE_API_KEY", "GEMINI_API_KEY")),
-            "groq": bool(ConfigRegistry.lookup_secret("GROQ_API_KEY")),
-            "openai": bool(ConfigRegistry.lookup_secret("OPENAI_API_KEY")),
-            "anthropic": bool(ConfigRegistry.lookup_secret("ANTHROPIC_API_KEY")),
-        },
+        "providers": providers,
+        "active_chain": active_chain,
     })
 
 

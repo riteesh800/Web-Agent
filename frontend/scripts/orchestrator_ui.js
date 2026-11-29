@@ -105,9 +105,74 @@ async function fetchEnvKeys() {
             const keysData = await response.json();
             cachedEnvKeys = { ...cachedEnvKeys, ...keysData };
             syncCurrentProviderDisplay();
+            syncStandbyModelIndicator();
         }
     } catch (err) {
         console.warn('Failed to load keys from env:', err);
+    }
+}
+
+function getProviderStyleClass(providerId) {
+    const cleaned = (providerId || '').toLowerCase();
+    if (cleaned === 'gemini') return 'provider-gemini';
+    if (cleaned === 'groq') return 'provider-groq';
+    if (cleaned === 'openrouter') return 'provider-openrouter';
+    return 'provider-standby';
+}
+
+function syncStandbyModelIndicator() {
+    if (isTaskRunning) return;
+    const configured = [];
+    if (cachedEnvKeys.gemini) configured.push('Gemini');
+    if (cachedEnvKeys.groq) configured.push('Groq');
+    if (cachedEnvKeys.openrouter) configured.push('OpenRouter');
+
+    const chainPill = document.getElementById('engineChainPill');
+    if (chainPill) {
+        const label = configured.length > 0 ? configured.join(' ➔ ') : 'No Engine Configured';
+        chainPill.innerHTML = `<span>⚡</span> Tri-Engine (${escapeHtml(label)})`;
+    }
+
+    const activePill = document.getElementById('activeModelPill');
+    const activePillText = document.getElementById('activeModelPillText');
+    const firstProvider = cachedEnvKeys.gemini
+        ? 'gemini'
+        : (cachedEnvKeys.groq ? 'groq' : (cachedEnvKeys.openrouter ? 'openrouter' : ''));
+    const standbyName = cachedEnvKeys.gemini
+        ? 'Ready: Gemini'
+        : (cachedEnvKeys.groq ? 'Ready: Groq' : (cachedEnvKeys.openrouter ? 'Ready: OpenRouter' : 'No API Key'));
+
+    if (activePill) {
+        activePill.className = `pill pill-model-active ${getProviderStyleClass(firstProvider)}`;
+    }
+    if (activePillText) {
+        activePillText.textContent = standbyName;
+    }
+}
+
+function updateActiveModelDisplay(packet) {
+    const providerId = (packet && packet.provider) || '';
+    const providerLabel = (packet && (packet.provider_label || packet.provider)) || 'Unknown';
+    const modelName = (packet && packet.model) || '';
+    const switchCount = Number((packet && packet.switch_count) || 0);
+    const providerClass = getProviderStyleClass(providerId);
+
+    const shortLabel = modelName ? `${providerLabel}: ${modelName}` : providerLabel;
+    const switchSuffix = switchCount > 0 ? ` • Switched ${switchCount}x` : '';
+
+    const activePill = document.getElementById('activeModelPill');
+    const activePillText = document.getElementById('activeModelPillText');
+    if (activePill) {
+        activePill.className = `pill pill-model-active ${providerClass}`;
+    }
+    if (activePillText) {
+        activePillText.textContent = `${shortLabel}${switchSuffix}`;
+    }
+
+    const liveBadge = document.getElementById('liveActiveModelBadge');
+    if (liveBadge) {
+        liveBadge.className = `model-live-badge ${providerClass}`;
+        liveBadge.textContent = `Current Model: ${shortLabel}${switchSuffix}`;
     }
 }
 
@@ -273,6 +338,7 @@ async function setCurrentApi() {
         if (response.ok && result.success) {
             cachedEnvKeys[provider] = key;
             syncCurrentProviderDisplay();
+            syncStandbyModelIndicator();
 
             feedbackBox.className = 'api-feedback-msg api-feedback-success';
             feedbackBox.textContent = `✔ ${result.message || 'API key saved to .env and activated'}`;
@@ -507,6 +573,12 @@ function triggerBrowserWorkflow() {
     logsDisplaySection.style.display = 'flex';
     summaryDisplayCard.style.display = 'none';
     flushTerminalScreen();
+    updateActiveModelDisplay({
+        provider: cachedEnvKeys.gemini ? 'gemini' : (cachedEnvKeys.groq ? 'groq' : (cachedEnvKeys.openrouter ? 'openrouter' : '')),
+        provider_label: cachedEnvKeys.gemini ? 'Google Gemini' : (cachedEnvKeys.groq ? 'Groq' : (cachedEnvKeys.openrouter ? 'OpenRouter' : 'Initializing')),
+        model: 'starting...',
+        switch_count: 0,
+    });
 
     triggerTaskButton.disabled = true;
     triggerTaskButton.innerHTML = '<span>⏳ Running...</span>';
@@ -560,6 +632,14 @@ function triggerBrowserWorkflow() {
             const receivedPacket = JSON.parse(eventPacket.data);
             if (receivedPacket.type === 'status') {
                 appendLogItem(receivedPacket.text, 'entry-status');
+            } else if (receivedPacket.type === 'model_status') {
+                updateActiveModelDisplay(receivedPacket);
+                if (receivedPacket.text) {
+                    appendLogItem(
+                        receivedPacket.text,
+                        receivedPacket.status === 'switched' ? 'entry-switch' : 'entry-status'
+                    );
+                }
             } else if (receivedPacket.type === 'log') {
                 appendLogItem(receivedPacket.text);
             } else if (receivedPacket.type === 'verification_required') {

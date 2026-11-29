@@ -124,6 +124,36 @@ body {
     border: 1px solid rgba(139, 92, 246, 0.35);
 }
 
+.pill-model-active {
+    transition: all 0.2s ease;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.72rem;
+}
+
+.provider-standby {
+    background: rgba(148, 163, 184, 0.14);
+    color: #cbd5e1;
+    border: 1px solid rgba(148, 163, 184, 0.35);
+}
+
+.provider-gemini {
+    background: rgba(56, 189, 248, 0.16);
+    color: #38bdf8;
+    border: 1px solid rgba(56, 189, 248, 0.45);
+}
+
+.provider-groq {
+    background: rgba(245, 158, 11, 0.16);
+    color: #fbbf24;
+    border: 1px solid rgba(245, 158, 11, 0.45);
+}
+
+.provider-openrouter {
+    background: rgba(16, 185, 129, 0.16);
+    color: #34d399;
+    border: 1px solid rgba(16, 185, 129, 0.45);
+}
+
 /* Floating API Configuration Modal */
 .api-modal-backdrop {
     position: fixed;
@@ -812,8 +842,29 @@ textarea:focus {
     display: flex;
     justify-content: space-between;
     align-items: center;
+    flex-wrap: wrap;
+    gap: 0.5rem;
     border-bottom: 1px solid #1e293b;
     padding-bottom: 0.5rem;
+}
+
+.terminal-meta-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    flex-wrap: wrap;
+}
+
+.model-live-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.22rem 0.65rem;
+    border-radius: 9999px;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.72rem;
+    font-weight: 600;
+    transition: all 0.2s ease;
 }
 
 .terminal-heading {
@@ -853,6 +904,14 @@ textarea:focus {
 .terminal-entry.entry-status { color: #38bdf8; font-weight: 600; }
 .terminal-entry.entry-warn { color: #fbbf24; }
 .terminal-entry.entry-err { color: #f87171; }
+.terminal-entry.entry-switch {
+    color: #c084fc;
+    font-weight: 600;
+    background: rgba(139, 92, 246, 0.1);
+    border-left: 3px solid #a855f7;
+    padding: 0.2rem 0.45rem;
+    border-radius: 4px;
+}
 
 .result-card {
     background: #0f172a;

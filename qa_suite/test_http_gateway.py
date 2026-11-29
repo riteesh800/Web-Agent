@@ -299,6 +299,208 @@ vm.runInNewContext(source, sandbox);
         self.assertEqual(proc.returncode, 0, f"Frontend verification failed:\n{proc.stdout}\n{proc.stderr}")
         self.assertIn("FRONTEND_OPEN_BROWSER_OK", proc.stdout)
 
+    def test_browser_run_emits_model_status_and_extended_limits(self):
+        from agent_core.provider_failover import ProviderSlot, ResilientModelBridge
+        from pydantic_ai.models.test import TestModel
+
+        recorded_run_kwargs = {}
+
+        class FakeOutcome:
+            status = "completed"
+            steps = 2
+            error = None
+
+            def final_result(self):
+                return "Long task done."
+
+            def has_errors(self):
+                return False
+
+        class FakeAgentWithBudget:
+            def __init__(self, **kwargs):
+                self.kwargs = kwargs
+
+            async def run(self, max_steps=100, timeout=1700):
+                recorded_run_kwargs["max_steps"] = max_steps
+                recorded_run_kwargs["timeout"] = timeout
+                return FakeOutcome()
+
+        bridge = ResilientModelBridge(
+            providers=[
+                ProviderSlot(provider_id="gemini", model=TestModel(), model_name="gemini-3.5-flash-lite"),
+                ProviderSlot(provider_id="groq", model=TestModel(), model_name="qwen/qwen3.8-27b"),
+                ProviderSlot(provider_id="openrouter", model=TestModel(), model_name="nvidia/nemotron-3.5-super-vl:free"),
+            ],
+            persist_history=False,
+        )
+
+        manager = BrowserSessionManager.obtain_manager()
+        original_session = manager.active_session
+        original_mode = manager.active_mode
+        manager.active_session = None
+        manager.active_mode = None
+
+        async def _fake_acquire(background_operation=False, browser_mode="isolated"):
+            return MagicMock()
+
+        async def _run():
+            with (
+                patch("backend.gateway.construct_agent_llm", return_value=bridge),
+                patch("backend.gateway.Agent", FakeAgentWithBudget),
+                patch("backend.gateway.TaskHistoryDatabase.record_task"),
+                patch.object(manager, "acquire_session", side_effect=_fake_acquire),
+            ):
+                from starlette.requests import Request
+                from backend.gateway import browser_agent_stream
+
+                scope = {
+                    "type": "http",
+                    "method": "GET",
+                    "path": "/api/run",
+                    "query_string": b"task=long+website+task&browser_mode=isolated&background_mode=true",
+                    "headers": [],
+                }
+                response = await browser_agent_stream(Request(scope))
+                events = []
+                async for chunk in response.body_iterator:
+                    text = chunk.decode("utf-8") if isinstance(chunk, bytes) else chunk
+                    for line in text.splitlines():
+                        if line.startswith("data: "):
+                            events.append(json.loads(line[6:]))
+
+                model_events = [e for e in events if e.get("type") == "model_status"]
+                self.assertEqual(len(model_events), 1)
+                self.assertEqual(model_events[0]["provider"], "gemini")
+                self.assertEqual(model_events[0]["model"], "gemini-3.5-flash-lite")
+                self.assertGreaterEqual(recorded_run_kwargs["max_steps"], 300)
+                self.assertGreaterEqual(recorded_run_kwargs["timeout"], 3600.0)
+
+        try:
+            asyncio.run(_run())
+        finally:
+            manager.active_session = original_session
+            manager.active_mode = original_mode
+
+    def test_frontend_active_model_badge_and_switch_logs(self):
+        index_resp = self.http_tester.get("/")
+        self.assertEqual(index_resp.status_code, 200)
+        self.assertIn('id="activeModelPill"', index_resp.text)
+        self.assertIn('id="activeModelPillText"', index_resp.text)
+        self.assertIn('id="liveActiveModelBadge"', index_resp.text)
+
+        node_bin = shutil.which("node")
+        if not node_bin:
+            self.skipTest("Node.js runtime not available for frontend model-badge verification")
+
+        script_path = os.path.join(suite_directory, "frontend", "scripts", "orchestrator_ui.js")
+        node_harness = r"""
+const assert = require('assert');
+const fs = require('fs');
+const vm = require('vm');
+
+const source = fs.readFileSync(process.argv[1], 'utf8');
+
+function createElement(id) {
+    return {
+        id,
+        value: '',
+        checked: false,
+        disabled: false,
+        textContent: '',
+        _innerHTML: '',
+        get innerHTML() { return this._innerHTML; },
+        set innerHTML(val) {
+            this._innerHTML = val;
+            if (val === '') this.children = [];
+        },
+        className: '',
+        style: { display: 'none' },
+        children: [],
+        scrollTop: 0,
+        scrollHeight: 0,
+        appendChild(c) { this.children.push(c); },
+        addEventListener() {},
+        focus() {},
+        scrollIntoView() {},
+    };
+}
+
+const elements = {};
+for (const id of [
+    'taskDirectiveInputBox', 'backgroundModeCheckbox', 'useOpenBrowserCheckbox',
+    'startExecutionButton', 'stopExecutionButton', 'liveTerminalCard',
+    'summaryDisplayCard', 'summaryContentContainer', 'summaryStatusHeading',
+    'humanVerificationCard', 'verificationPromptMessage', 'btnConfirmVerification',
+    'logsDisplaySection', 'taskHistoryContainer', 'taskHistoryList', 'chatQueryInputBox',
+    'activeModelPill', 'activeModelPillText', 'liveActiveModelBadge', 'engineChainPill',
+]) {
+    elements[id] = createElement(id);
+}
+
+const streams = [];
+class MockEventSource {
+    constructor(url) { this.url = url; streams.push(this); }
+    close() {}
+}
+
+const sandbox = {
+    console, JSON, encodeURIComponent, setTimeout, clearTimeout,
+    alert(m) { throw new Error(m); },
+    marked: { parse: (t) => t },
+    EventSource: MockEventSource,
+    fetch: async () => ({ ok: true, json: async () => ({ history: [] }) }),
+    document: {
+        getElementById: (id) => elements[id] || null,
+        createElement: (tag) => createElement(tag),
+        addEventListener: () => {},
+    },
+};
+
+vm.runInNewContext(source, sandbox);
+
+elements.taskDirectiveInputBox.value = 'Run multi-engine task';
+sandbox.triggerBrowserWorkflow();
+
+const stream = streams[0];
+stream.onmessage({
+    data: JSON.stringify({
+        type: 'model_status',
+        status: 'active',
+        provider: 'gemini',
+        provider_label: 'Google Gemini',
+        model: 'gemini-3.5-flash-lite',
+        switch_count: 0,
+        text: '🤖 [Model Active] Google Gemini (gemini-3.5-flash-lite)',
+    }),
+});
+
+assert.ok(elements.activeModelPillText.textContent.includes('Google Gemini: gemini-3.5-flash-lite'));
+assert.ok(elements.liveActiveModelBadge.textContent.includes('Google Gemini: gemini-3.5-flash-lite'));
+assert.ok(elements.activeModelPill.className.includes('provider-gemini'));
+
+stream.onmessage({
+    data: JSON.stringify({
+        type: 'model_status',
+        status: 'switched',
+        provider: 'groq',
+        provider_label: 'Groq',
+        model: 'qwen/qwen3.8-27b',
+        switch_count: 1,
+        text: '🔄 [Model Switch #1] Google Gemini stopped -> Switching to Groq',
+    }),
+});
+
+assert.ok(elements.activeModelPillText.textContent.includes('Groq: qwen/qwen3.8-27b'));
+assert.ok(elements.activeModelPillText.textContent.includes('Switched 1x'));
+assert.ok(elements.liveActiveModelBadge.textContent.includes('Groq: qwen/qwen3.8-27b'));
+assert.ok(elements.liveActiveModelBadge.className.includes('provider-groq'));
+assert.ok(elements.logsDisplaySection.children.some((c) => c.className.includes('entry-switch') && c.textContent.includes('Model Switch #1')));
+console.log('FRONTEND_MODEL_SWITCH_UI_OK');
+"""
+        proc = subprocess.run([node_bin, "-e", node_harness, script_path], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, f"Frontend model UI verification failed:\n{proc.stdout}\n{proc.stderr}")
+        self.assertIn("FRONTEND_MODEL_SWITCH_UI_OK", proc.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
