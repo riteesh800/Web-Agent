@@ -23,6 +23,7 @@ def execute_all_verifications():
         TestNavigationAndFailoverResilience,
         TestReplHelpersAndWorkspace,
     )
+    from qa_suite.test_bug_fixes_regression import TestBugFixesRegression
 
     suite_collector.addTests(loader_engine.loadTestsFromTestCase(TestSettingsValidation))
     suite_collector.addTests(loader_engine.loadTestsFromTestCase(TestFaultDetection))
@@ -34,6 +35,7 @@ def execute_all_verifications():
     suite_collector.addTests(loader_engine.loadTestsFromTestCase(TestDocumentContextFeature))
     suite_collector.addTests(loader_engine.loadTestsFromTestCase(TestReplHelpersAndWorkspace))
     suite_collector.addTests(loader_engine.loadTestsFromTestCase(TestNavigationAndFailoverResilience))
+    suite_collector.addTests(loader_engine.loadTestsFromTestCase(TestBugFixesRegression))
 
     runner_engine = unittest.TextTestRunner(verbosity=2)
     suite_summary = runner_engine.run(suite_collector)

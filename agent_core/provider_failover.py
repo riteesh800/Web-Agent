@@ -170,7 +170,7 @@ def _is_image_unsupported_error(failure: Any) -> bool:
 
 def _is_tool_choice_error(failure: Any) -> bool:
     text = str(failure).lower() if failure is not None else ""
-    return "tool_choice" in text or "tool choice" in text
+    return "tool_choice" in text or "tool choice" in text or "allowed_tools" in text
 
 
 def _is_auth_error(failure: Any) -> bool:
@@ -241,9 +241,15 @@ def _truncate_text(text: str, max_chars: int) -> str:
     cleaned = (text or "").strip()
     if len(cleaned) <= max_chars:
         return cleaned
-    head = max(120, int(max_chars * 0.4))
-    tail = max(120, max_chars - head - 30)
-    return f"{cleaned[:head]}\n...[truncated]...\n{cleaned[-tail:]}"
+    if max_chars <= 0:
+        return ""
+    marker = "\n...[truncated]...\n"
+    if max_chars <= len(marker) + 4:
+        return cleaned[:max_chars]
+    avail = max_chars - len(marker)
+    head = max(1, int(avail * 0.4))
+    tail = max(1, avail - head)
+    return f"{cleaned[:head]}{marker}{cleaned[-tail:]}"
 
 
 def _extract_url_from_text(text: str) -> str:
@@ -256,11 +262,12 @@ def _extract_url_from_text(text: str) -> str:
 def _strip_images_from_content(content: Any) -> Any:
     if isinstance(content, BinaryContent) and content.is_image:
         return "[Screenshot omitted for model compatibility]"
-    if isinstance(content, list):
-        return [
+    if isinstance(content, (list, tuple)):
+        stripped = [
             "[Screenshot omitted for model compatibility]" if (isinstance(item, BinaryContent) and item.is_image) else item
             for item in content
         ]
+        return tuple(stripped) if isinstance(content, tuple) else stripped
     return content
 
 
@@ -274,14 +281,21 @@ def _strip_images_in_messages(messages: Sequence[ModelMessage], keep_latest_imag
         new_parts = []
         changed = False
         for part in msg.parts:
-            if isinstance(part, (ToolReturnPart, UserPromptPart)) and isinstance(part.content, list):
-                has_img = any(isinstance(c, BinaryContent) and c.is_image for c in part.content)
-                if has_img:
+            if isinstance(part, (ToolReturnPart, UserPromptPart)):
+                if isinstance(part.content, BinaryContent) and part.content.is_image:
                     seen_images += 1
                     if seen_images > keep_latest_images:
                         new_parts.append(replace(part, content=_strip_images_from_content(part.content)))
                         changed = True
                         continue
+                elif isinstance(part.content, (list, tuple)):
+                    has_img = any(isinstance(c, BinaryContent) and c.is_image for c in part.content)
+                    if has_img:
+                        seen_images += 1
+                        if seen_images > keep_latest_images:
+                            new_parts.append(replace(part, content=_strip_images_from_content(part.content)))
+                            changed = True
+                            continue
             new_parts.append(part)
         if changed:
             out[idx] = replace(msg, parts=new_parts)
@@ -298,16 +312,20 @@ def _estimate_messages_chars(messages: Sequence[ModelMessage]) -> int:
                 total += len(part.tool_name) + len(str(part.args))
             elif isinstance(part, ToolReturnPart):
                 content = part.content
-                if isinstance(content, list):
+                if isinstance(content, (list, tuple)):
                     for item in content:
                         total += 4800 if isinstance(item, BinaryContent) else len(str(item))
+                elif isinstance(content, BinaryContent):
+                    total += 4800
                 else:
                     total += len(str(content))
             else:
                 content = getattr(part, "content", "")
-                if isinstance(content, list):
+                if isinstance(content, (list, tuple)):
                     for item in content:
                         total += 4800 if isinstance(item, BinaryContent) else len(str(item))
+                elif isinstance(content, BinaryContent):
+                    total += 4800
                 else:
                     total += len(str(content))
     return total
@@ -363,7 +381,7 @@ class ExecutionHandoffHistory:
             if resp_idx_num < self._recorded_response_count:
                 # Update outcome for the last recorded step if its tool return arrived after we recorded the response.
                 if (
-                    resp_idx_num == self._recorded_response_count - 1
+                    resp_idx_num == len(response_indices) - 1
                     and self.steps
                     and outcome_summary
                     and not self._last_recorded_turn_has_outcome
@@ -558,15 +576,21 @@ class ExecutionHandoffHistory:
                         if isinstance(p, ToolReturnPart) and isinstance(p.content, str) and len(p.content) > per_tool_limit:
                             new_parts.append(replace(p, content=_truncate_text(p.content, per_tool_limit)))
                             changed = True
-                        elif isinstance(p, ToolReturnPart) and isinstance(p.content, list):
-                            new_list = [
-                                _truncate_text(item, per_tool_limit)
-                                if (isinstance(item, str) and len(item) > per_tool_limit)
-                                else item
-                                for item in p.content
-                            ]
-                            new_parts.append(replace(p, content=new_list))
-                            changed = True
+                        elif isinstance(p, ToolReturnPart) and isinstance(p.content, (list, tuple)):
+                            has_long = any(isinstance(item, str) and len(item) > per_tool_limit for item in p.content)
+                            if has_long:
+                                new_list = [
+                                    _truncate_text(item, per_tool_limit)
+                                    if (isinstance(item, str) and len(item) > per_tool_limit)
+                                    else item
+                                    for item in p.content
+                                ]
+                                new_parts.append(
+                                    replace(p, content=tuple(new_list) if isinstance(p.content, tuple) else new_list)
+                                )
+                                changed = True
+                            else:
+                                new_parts.append(p)
                         else:
                             new_parts.append(p)
                     trimmed_tail.append(replace(m, parts=new_parts) if changed else m)
@@ -579,6 +603,8 @@ class ExecutionHandoffHistory:
                 previous_provider=previous_provider,
                 previous_model=previous_model,
             )
+            if cut_idx == 0:
+                return [ModelRequest(parts=[UserPromptPart(handoff_text)]), *trimmed_tail]
             head = projected[0]
             if isinstance(head, ModelRequest) and not any(isinstance(p, ToolReturnPart) for p in head.parts):
                 head_parts = [
@@ -799,6 +825,24 @@ class ResilientModelBridge(WrapperModel):
             "switch_count": self.switch_count,
         }
 
+    def prepare_messages(
+        self,
+        messages: List[ModelMessage],
+        model_request_parameters: Optional[ModelRequestParameters] = None,
+    ) -> List[ModelMessage]:
+        # Each provider slot has its own profile, so message preparation runs per candidate in _call_single_model.
+        return messages
+
+    def prepare_request(
+        self,
+        model_settings: Optional[ModelSettings],
+        model_request_parameters: ModelRequestParameters,
+    ) -> Tuple[Optional[ModelSettings], ModelRequestParameters]:
+        return model_settings, model_request_parameters
+
+    def customize_request_parameters(self, model_request_parameters: ModelRequestParameters) -> ModelRequestParameters:
+        return model_request_parameters
+
     def _select_candidate_indices(self, now_ts: float) -> List[int]:
         """Return provider indices ordered by priority among available peers, then soonest cooldown."""
         n = len(self.providers)
@@ -861,8 +905,13 @@ class ResilientModelBridge(WrapperModel):
 
         # Run model-specific message preparation if the model is a Pydantic AI Model (avoid calling twice on stubs).
         prepared_params = call_parameters
+        if prepared_params is not None and hasattr(model_obj, "customize_request_parameters"):
+            try:
+                prepared_params = model_obj.customize_request_parameters(prepared_params)
+            except Exception:
+                prepared_params = call_parameters
         prepared_messages = projected_messages
-        if call_parameters is not None and hasattr(model_obj, "prepare_messages"):
+        if prepared_params is not None and hasattr(model_obj, "prepare_messages"):
             try:
                 prepared_messages = model_obj.prepare_messages(projected_messages, prepared_params)
             except Exception:
@@ -899,7 +948,7 @@ class ResilientModelBridge(WrapperModel):
             strip_img_flag = False
             drop_tc_flag = False
 
-            for repair_attempt in range(3):
+            for repair_attempt in range(4):
                 try:
                     verdict = await self._call_single_model(
                         slot,
@@ -994,7 +1043,8 @@ class ResilientModelBridge(WrapperModel):
                 text=f"🤖 [Model Active] {start_slot.label} ({start_name}) — starting execution",
             )
 
-        errors: List[Tuple[str, str, Exception]] = []
+        errors: List[Tuple[str, str, float, Exception]] = []
+        auth_failed_indices: set[int] = set()
         max_rounds = 2 if self.exhaustion_backoff_s > 0 else 1
 
         effective_messages = message_sequence
@@ -1017,6 +1067,10 @@ class ResilientModelBridge(WrapperModel):
         for round_num in range(max_rounds):
             now_ts = time.monotonic()
             candidate_indices = self._select_candidate_indices(now_ts)
+            if round_num > 0:
+                non_auth_indices = [i for i in candidate_indices if i not in auth_failed_indices]
+                if non_auth_indices:
+                    candidate_indices = non_auth_indices
 
             # In round 0, avoid retrying a provider that is currently in cooldown if at least one available provider exists,
             # EXCEPT when all available providers fail in this request we still try cooled-down non-auth providers as backup.
@@ -1058,9 +1112,9 @@ class ResilientModelBridge(WrapperModel):
                     if had_failover and (old_slot.provider_id != slot.provider_id or errors):
                         self.switch_count += 1
                         if len(errors) > 1:
-                            brief = "; ".join(f"{lbl}: {_summarize_error_brief(err, old_slot.timeout_s)}" for lbl, _, err in errors)
+                            brief = "; ".join(f"{lbl}: {_summarize_error_brief(err, err_to)}" for lbl, _, err_to, err in errors)
                         elif errors:
-                            brief = _summarize_error_brief(errors[0][2], old_slot.timeout_s)
+                            brief = _summarize_error_brief(errors[0][3], errors[0][2])
                         elif idx < old_idx:
                             brief = "primary provider recovered"
                         else:
@@ -1099,12 +1153,15 @@ class ResilientModelBridge(WrapperModel):
                     slot.cooldown_until = time.monotonic() + cooldown_s
                     slot.consecutive_failures += 1
                     slot.last_error = _summarize_error_brief(exc, slot.timeout_s)
-                    errors.append((slot.label, slot.model_name, exc))
+                    if _is_auth_error(exc):
+                        auth_failed_indices.add(idx)
+                    errors.append((slot.label, slot.model_name, slot.timeout_s, exc))
 
+                    now_after = time.monotonic()
                     next_candidates = [
                         self.providers[c]
-                        for c in self._select_candidate_indices(time.monotonic())
-                        if c != idx and self.providers[c].is_available(time.monotonic())
+                        for c in self._select_candidate_indices(now_after)
+                        if c != idx and self.providers[c].is_available(now_after)
                     ]
                     if next_candidates:
                         nxt = next_candidates[0]
@@ -1117,7 +1174,7 @@ class ResilientModelBridge(WrapperModel):
                         )
 
             if round_num + 1 < max_rounds and self.exhaustion_backoff_s > 0:
-                non_auth_present = any(not _is_auth_error(err) for _, _, err in errors)
+                non_auth_present = any(not _is_auth_error(err) for _, _, _, err in errors)
                 if not non_auth_present:
                     break
                 wait_s = min(self.exhaustion_backoff_s, 8.0)
@@ -1133,7 +1190,7 @@ class ResilientModelBridge(WrapperModel):
                 else:
                     await asyncio.sleep(wait_s)
 
-        detail_lines = "\n".join(f"- {lbl} ({mdl}): {err}" for lbl, mdl, err in errors)
+        detail_lines = "\n".join(f"- {lbl} ({mdl}): {err}" for lbl, mdl, _, err in errors)
         raise RuntimeError(f"All configured AI providers failed on this step:\n{detail_lines}")
 
     @asynccontextmanager
@@ -1152,6 +1209,7 @@ class ResilientModelBridge(WrapperModel):
             slot = self.providers[idx]
             cand_name, cand_model = slot.current_candidate()
             sanitized_params = _sanitize_settings_for_provider(slot.provider_id, tuning_params)
+            effective_strip_images = not slot.supports_images or self._is_text_only_model_name(cand_name)
             projected = self.handoff_history.project_messages(
                 message_sequence,
                 target_provider=slot.provider_id,
@@ -1160,11 +1218,27 @@ class ResilientModelBridge(WrapperModel):
                 switched=(idx != self._active_index and bool(self.handoff_history.steps)),
                 previous_provider=self.providers[self._active_index].provider_id,
                 previous_model=self.active_model_name,
+                strip_images=effective_strip_images,
             )
+            prepared_params = call_parameters
+            if prepared_params is not None and hasattr(cand_model, "customize_request_parameters"):
+                try:
+                    prepared_params = cand_model.customize_request_parameters(prepared_params)
+                except Exception:
+                    prepared_params = call_parameters
+            prepared_messages = projected
+            if prepared_params is not None and hasattr(cand_model, "prepare_messages"):
+                try:
+                    prepared_messages = cand_model.prepare_messages(projected, prepared_params)
+                except Exception:
+                    prepared_messages = projected
+
+            stream_entered = False
             try:
                 async with cand_model.request_stream(
-                    projected, sanitized_params, call_parameters, execution_context
+                    prepared_messages, sanitized_params, prepared_params, execution_context
                 ) as stream_conduit:
+                    stream_entered = True
                     if idx != self._active_index:
                         old_slot = self.providers[self._active_index]
                         self.switch_count += 1
@@ -1180,6 +1254,8 @@ class ResilientModelBridge(WrapperModel):
                     yield stream_conduit
                     return
             except Exception as fault_stream:
+                if stream_entered:
+                    raise
                 last_fault = fault_stream
                 slot.cooldown_until = time.monotonic() + _cooldown_for_error(fault_stream, self.primary_cooldown_s)
                 self._broadcast(f"[Failover] Stream fault on {slot.label} ({cand_name}): {_summarize_error_brief(fault_stream)}")
@@ -1395,7 +1471,7 @@ def construct_agent_llm(
     if openai_credential:
         return ChatOpenAI("gpt-4o", api_key=openai_credential)
     if claude_credential:
-        return ChatAnthropic("claude-3-5-sonnet-latest", api_key=claude_credential)
+        return ChatAnthropic("claude-sonnet-4-6", api_key=claude_credential)
 
     return None
 
@@ -1409,16 +1485,18 @@ def analyze_provider_exception(failure_reason: Any) -> Optional[dict]:
         for token_needle in ["quota exceeded", "exceeded your current quota", "insufficient_quota", "check quota"]
     )
     rate_boundary_flag = (
-        "429" in lowered_text
+        bool(re.search(r"\b429\b", lowered_text))
         or "too many requests" in lowered_text
         or any(token_needle in lowered_text for token_needle in ["rate limit", "ratelimit", "tpm", "rpm", "rpd"])
     )
     resource_depleted_flag = "resource_exhausted" in lowered_text or "exhausted" in lowered_text
-    payment_needed_flag = any(
+    payment_needed_flag = bool(re.search(r"\b402\b", lowered_text)) or any(
         token_needle in lowered_text
-        for token_needle in ["402", "payment required", "credit exhausted", "credits", "out of credits"]
+        for token_needle in ["payment required", "credit exhausted", "credits", "out of credits"]
     )
-    access_forbidden_flag = "403" in lowered_text and ("permission_denied" in lowered_text or "free tier" in lowered_text)
+    access_forbidden_flag = bool(re.search(r"\b403\b", lowered_text)) and (
+        "permission_denied" in lowered_text or "free tier" in lowered_text
+    )
 
     if not (
         quota_exhausted_flag
@@ -1468,19 +1546,20 @@ async def execute_dialogue_query(
     openrouter_secret = ConfigRegistry.lookup_secret("OPENROUTER_API_KEY")
     google_secret = ConfigRegistry.lookup_secret("GOOGLE_API_KEY", "GEMINI_API_KEY")
     groq_secret = ConfigRegistry.lookup_secret("GROQ_API_KEY")
+    openai_secret = ConfigRegistry.lookup_secret("OPENAI_API_KEY")
+    anthropic_secret = ConfigRegistry.lookup_secret("ANTHROPIC_API_KEY")
 
-    if not openrouter_secret and not google_secret and not groq_secret:
+    if not any((openrouter_secret, google_secret, groq_secret, openai_secret, anthropic_secret)):
         raise ValueError("No valid AI credentials located in configuration.")
 
-    def _invoke_openrouter() -> str:
-        import openai
+    clean_history = [
+        item for item in (past_conversation or [])
+        if isinstance(item, dict) and str(item.get("text", "")).strip()
+    ]
+    effective_timeout = max(float(timeout_allowance), 5.0)
 
-        remote_client = openai.OpenAI(
-            base_url="https://openrouter.ai/api/v1",
-            api_key=openrouter_secret,
-            default_headers={"HTTP-Referer": "http://localhost:5000", "X-Title": "Web Agent"},
-        )
-        inbound_context = []
+    def _build_openai_messages() -> list[dict[str, str]]:
+        inbound_context: list[dict[str, str]] = []
         if context_brief:
             inbound_context.append({
                 "role": "system",
@@ -1490,11 +1569,22 @@ async def execute_dialogue_query(
                     "Answer user questions accurately based on this brief."
                 ),
             })
-        for past_item in past_conversation:
+        for past_item in clean_history:
             speaker_tag = "user" if past_item.get("role") == "user" else "assistant"
             inbound_context.append({"role": speaker_tag, "content": str(past_item.get("text", ""))})
         inbound_context.append({"role": "user", "content": prompt_query})
+        return inbound_context
 
+    def _invoke_openrouter() -> str:
+        import openai
+
+        remote_client = openai.OpenAI(
+            base_url="https://openrouter.ai/api/v1",
+            api_key=openrouter_secret,
+            timeout=effective_timeout,
+            default_headers={"HTTP-Referer": "http://localhost:5000", "X-Title": "Web Agent"},
+        )
+        inbound_context = _build_openai_messages()
         candidate_models = [
             "openrouter/free",
             "nvidia/nemotron-3.5-super-vl:free",
@@ -1510,7 +1600,9 @@ async def execute_dialogue_query(
                     max_tokens=1024,
                     temperature=0.7,
                 )
-                active_choice = server_verdict.choices[0]
+                active_choice = server_verdict.choices[0] if server_verdict.choices else None
+                if active_choice is None:
+                    continue
                 extracted_reply = active_choice.message.content
                 if not extracted_reply or not str(extracted_reply).strip():
                     extracted_reply = getattr(active_choice.message, "reasoning", None) or getattr(
@@ -1544,39 +1636,33 @@ async def execute_dialogue_query(
                 "role": "model",
                 "parts": [{"text": "Understood. Ready to consult based on the research brief."}],
             })
-        for past_item in past_conversation:
+        for past_item in clean_history:
             speaker_tag = "user" if past_item.get("role") == "user" else "model"
             inbound_context.append({"role": speaker_tag, "parts": [{"text": str(past_item.get("text", ""))}]})
         inbound_context.append({"role": "user", "parts": [{"text": prompt_query}]})
 
+        gemini_fault: Optional[Exception] = None
         for gemini_candidate in [DEFAULT_GEMINI_MODEL, "gemini-3.5-flash-lite", "gemini-flash-latest"]:
             try:
                 gemini_output = remote_client.models.generate_content(model=gemini_candidate, contents=inbound_context)
                 if gemini_output.text and gemini_output.text.strip():
                     return gemini_output.text.strip()
-            except Exception:
-                pass
+            except Exception as exc:
+                gemini_fault = exc
+        if gemini_fault:
+            raise gemini_fault
         raise RuntimeError("Gemini model generation failed")
 
     def _invoke_groq() -> str:
         import openai
 
-        remote_client = openai.OpenAI(base_url="https://api.groq.com/openai/v1", api_key=groq_secret)
-        inbound_context = []
-        if context_brief:
-            inbound_context.append({
-                "role": "system",
-                "content": (
-                    "You are an AI research consultant. The user performed automated web research.\n"
-                    f"RESEARCH BRIEF:\n{context_brief}\n\n"
-                    "Answer user questions accurately based on this brief."
-                ),
-            })
-        for past_item in past_conversation:
-            speaker_tag = "user" if past_item.get("role") == "user" else "assistant"
-            inbound_context.append({"role": speaker_tag, "content": str(past_item.get("text", ""))})
-        inbound_context.append({"role": "user", "content": prompt_query})
-
+        remote_client = openai.OpenAI(
+            base_url="https://api.groq.com/openai/v1",
+            api_key=groq_secret,
+            timeout=effective_timeout,
+        )
+        inbound_context = _build_openai_messages()
+        groq_fault: Optional[Exception] = None
         for groq_candidate in [DEFAULT_GROQ_MODEL, "openai/gpt-oss-120b", "openai/gpt-oss-20b"]:
             try:
                 groq_output = remote_client.chat.completions.create(
@@ -1584,29 +1670,81 @@ async def execute_dialogue_query(
                     messages=inbound_context,
                     temperature=0.7,
                 )
-                content = groq_output.choices[0].message.content
+                content = groq_output.choices[0].message.content if groq_output.choices else None
                 if content and content.strip():
                     return content.strip()
-            except Exception:
-                pass
+            except Exception as exc:
+                groq_fault = exc
+        if groq_fault:
+            raise groq_fault
         raise RuntimeError("Groq model generation failed")
 
-    if openrouter_secret:
-        try:
-            return await asyncio.to_thread(_invoke_openrouter)
-        except Exception as fault_openrouter:
-            failover_logger.warning(f"OpenRouter routing failed: {fault_openrouter}")
+    def _invoke_openai() -> str:
+        import openai
 
-    if google_secret:
-        try:
-            return await asyncio.to_thread(_invoke_gemini)
-        except Exception as fault_gemini:
-            failover_logger.warning(f"Gemini routing failed: {fault_gemini}")
+        remote_client = openai.OpenAI(api_key=openai_secret, timeout=effective_timeout)
+        inbound_context = _build_openai_messages()
+        response = remote_client.chat.completions.create(
+            model="gpt-4o",
+            messages=inbound_context,
+            max_tokens=1024,
+            temperature=0.7,
+        )
+        content = response.choices[0].message.content if response.choices else None
+        if content and content.strip():
+            return content.strip()
+        raise RuntimeError("OpenAI returned empty payload")
 
-    if groq_secret:
-        try:
-            return await asyncio.wait_for(asyncio.to_thread(_invoke_groq), timeout=timeout_allowance)
-        except Exception as fault_groq:
-            failover_logger.warning(f"Groq routing failed: {fault_groq}")
+    def _invoke_anthropic() -> str:
+        import anthropic
 
-    raise RuntimeError("All configured AI providers were unreachable or returned errors.")
+        remote_client = anthropic.Anthropic(api_key=anthropic_secret, timeout=effective_timeout)
+        system_prompt = (
+            "You are an AI research consultant. The user performed automated web research.\n"
+            f"RESEARCH BRIEF:\n{context_brief}\n\n"
+            "Answer user questions accurately based on this brief."
+            if context_brief
+            else ""
+        )
+        messages = [
+            {
+                "role": "user" if item.get("role") == "user" else "assistant",
+                "content": str(item.get("text", "")),
+            }
+            for item in clean_history
+        ]
+        messages.append({"role": "user", "content": prompt_query})
+        kwargs: Dict[str, Any] = {
+            "model": "claude-sonnet-4-6",
+            "max_tokens": 1024,
+            "messages": messages,
+        }
+        if system_prompt:
+            kwargs["system"] = system_prompt
+        response = remote_client.messages.create(**kwargs)
+        text_blocks = [getattr(b, "text", "") for b in getattr(response, "content", []) if getattr(b, "text", None)]
+        joined = "\n".join(text_blocks).strip()
+        if joined:
+            return joined
+        raise RuntimeError("Anthropic returned empty payload")
+
+    provider_errors: List[str] = []
+    runners = [
+        ("OpenRouter", openrouter_secret, _invoke_openrouter),
+        ("Google Gemini", google_secret, _invoke_gemini),
+        ("Groq", groq_secret, _invoke_groq),
+        ("OpenAI", openai_secret, _invoke_openai),
+        ("Anthropic", anthropic_secret, _invoke_anthropic),
+    ]
+    for label, secret, fn in runners:
+        if not secret:
+            continue
+        try:
+            return await asyncio.wait_for(asyncio.to_thread(fn), timeout=effective_timeout)
+        except Exception as fault:
+            failover_logger.warning(f"{label} routing failed: {fault}")
+            provider_errors.append(f"{label}: {fault}")
+
+    raise RuntimeError(
+        "All configured AI providers were unreachable or returned errors:\n" + "\n".join(provider_errors)
+    )

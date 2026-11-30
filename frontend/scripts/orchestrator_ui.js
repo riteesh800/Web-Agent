@@ -151,7 +151,18 @@ function getProviderStyleClass(providerId) {
     if (cleaned === 'gemini') return 'provider-gemini';
     if (cleaned === 'groq') return 'provider-groq';
     if (cleaned === 'openrouter') return 'provider-openrouter';
+    if (cleaned === 'openai') return 'provider-openai';
+    if (cleaned === 'anthropic') return 'provider-anthropic';
     return 'provider-standby';
+}
+
+function resolveStandbyProviderInfo() {
+    if (cachedEnvKeys.gemini) return { provider: 'gemini', label: 'Google Gemini', short: 'Ready: Gemini' };
+    if (cachedEnvKeys.groq) return { provider: 'groq', label: 'Groq', short: 'Ready: Groq' };
+    if (cachedEnvKeys.openrouter) return { provider: 'openrouter', label: 'OpenRouter', short: 'Ready: OpenRouter' };
+    if (cachedEnvKeys.openai) return { provider: 'openai', label: 'OpenAI', short: 'Ready: OpenAI' };
+    if (cachedEnvKeys.anthropic) return { provider: 'anthropic', label: 'Anthropic Claude', short: 'Ready: Anthropic' };
+    return { provider: '', label: 'Initializing', short: 'No API Key' };
 }
 
 function syncStandbyModelIndicator() {
@@ -163,24 +174,25 @@ function syncStandbyModelIndicator() {
 
     const chainPill = document.getElementById('engineChainPill');
     if (chainPill) {
-        const label = configured.length > 0 ? configured.join(' ➔ ') : 'No Engine Configured';
-        chainPill.innerHTML = `${SVG_ICONS.bolt}<span>Tri-Engine (${escapeHtml(label)})</span>`;
+        if (configured.length > 0) {
+            chainPill.innerHTML = `${SVG_ICONS.bolt}<span>Tri-Engine (${escapeHtml(configured.join(' ➔ '))})</span>`;
+        } else if (cachedEnvKeys.openai || cachedEnvKeys.anthropic) {
+            const single = cachedEnvKeys.openai ? 'OpenAI' : 'Anthropic';
+            chainPill.innerHTML = `${SVG_ICONS.bolt}<span>Single-Engine (${escapeHtml(single)})</span>`;
+        } else {
+            chainPill.innerHTML = `${SVG_ICONS.bolt}<span>Tri-Engine (No Engine Configured)</span>`;
+        }
     }
 
+    const standby = resolveStandbyProviderInfo();
     const activePill = document.getElementById('activeModelPill');
     const activePillText = document.getElementById('activeModelPillText');
-    const firstProvider = cachedEnvKeys.gemini
-        ? 'gemini'
-        : (cachedEnvKeys.groq ? 'groq' : (cachedEnvKeys.openrouter ? 'openrouter' : ''));
-    const standbyName = cachedEnvKeys.gemini
-        ? 'Ready: Gemini'
-        : (cachedEnvKeys.groq ? 'Ready: Groq' : (cachedEnvKeys.openrouter ? 'Ready: OpenRouter' : 'No API Key'));
 
     if (activePill) {
-        activePill.className = `pill pill-model-active ${getProviderStyleClass(firstProvider)}`;
+        activePill.className = `pill pill-model-active ${getProviderStyleClass(standby.provider)}`;
     }
     if (activePillText) {
-        activePillText.textContent = standbyName;
+        activePillText.textContent = standby.short;
     }
 }
 
@@ -315,10 +327,10 @@ async function testCurrentApi() {
             body: JSON.stringify({ provider, key }),
         });
 
-        const result = await response.json();
+        const result = await response.json().catch(() => ({}));
 
         // "if is get correct response show in small gren text api tex success else show the real error in the frontend above the test api button below the api key enter box."
-        if (result.success) {
+        if (response.ok && result.success) {
             feedbackBox.className = 'api-feedback-msg api-feedback-success';
             feedbackBox.textContent = 'api test success';
             feedbackBox.style.display = 'block';
@@ -367,7 +379,7 @@ async function setCurrentApi() {
             body: JSON.stringify({ provider, key }),
         });
 
-        const result = await response.json();
+        const result = await response.json().catch(() => ({}));
 
         if (response.ok && result.success) {
             cachedEnvKeys[provider] = key;
@@ -398,55 +410,19 @@ function switchApplicationView(targetView) {
     const tabChat = document.getElementById('tabChatController');
     const panelBrowser = document.getElementById('viewBrowserSection');
     const panelChat = document.getElementById('viewChatSection');
+    const chatInput = document.getElementById('chatQueryInputBox');
 
     if (targetView === 'browser') {
-        tabBrowser.classList.add('active');
-        tabChat.classList.remove('active');
-        panelBrowser.style.display = 'flex';
-        panelChat.style.display = 'none';
+        if (tabBrowser) tabBrowser.classList.add('active');
+        if (tabChat) tabChat.classList.remove('active');
+        if (panelBrowser) panelBrowser.style.display = 'flex';
+        if (panelChat) panelChat.style.display = 'none';
     } else {
-        tabChat.classList.add('active');
-        tabBrowser.classList.remove('active');
-        panelChat.style.display = 'flex';
-        panelBrowser.style.display = 'none';
-        document.getElementById('chatQueryInputBox').focus();
-    }
-}
-
-async function storeSecretToken() {
-    const inputElement = document.getElementById('secretInputField');
-    const feedbackBox = document.getElementById('statusFeedbackBox');
-    if (!inputElement || !feedbackBox) return;
-    const secretValue = inputElement.value.trim();
-
-    if (!secretValue) {
-        feedbackBox.style.display = 'block';
-        feedbackBox.style.color = '#f87171';
-        feedbackBox.textContent = 'Please enter an API token first.';
-        return;
-    }
-
-    try {
-        const networkCallResult = await fetch('/api/save-key', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ key: secretValue }),
-        });
-        const serverPacket = await networkCallResult.json();
-        feedbackBox.style.display = 'block';
-        if (networkCallResult.ok && serverPacket.success) {
-            feedbackBox.style.color = '#34d399';
-            feedbackBox.textContent = `✔ ${serverPacket.message}`;
-            inputElement.value = '';
-            setTimeout(() => { feedbackBox.style.display = 'none'; }, 5000);
-        } else {
-            feedbackBox.style.color = '#f87171';
-            feedbackBox.textContent = `Error: ${serverPacket.error || 'Failed to save token'}`;
-        }
-    } catch (networkFault) {
-        feedbackBox.style.display = 'block';
-        feedbackBox.style.color = '#f87171';
-        feedbackBox.textContent = `Network error: ${networkFault.message}`;
+        if (tabChat) tabChat.classList.add('active');
+        if (tabBrowser) tabBrowser.classList.remove('active');
+        if (panelChat) panelChat.style.display = 'flex';
+        if (panelBrowser) panelBrowser.style.display = 'none';
+        if (chatInput) chatInput.focus();
     }
 }
 
@@ -512,35 +488,40 @@ async function refreshOpenBrowserStatus() {
     }
 }
 
-async function copyEdgeInspectUrl() {
-    const edgeUrl = 'edge://inspect/#remote-debugging';
-    const copyBtn = document.getElementById('btnCopyEdgeInspect');
-    const badge = document.getElementById('openBrowserStatusBadge');
-    let copied = false;
-
+async function copyTextToClipboard(rawText) {
+    const value = String(rawText ?? '');
+    if (!value) return false;
     try {
         if (typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.writeText) {
-            await navigator.clipboard.writeText(edgeUrl);
-            copied = true;
+            await navigator.clipboard.writeText(value);
+            return true;
         }
     } catch (err) {
-        copied = false;
+        // Fallback to execCommand below
     }
-
-    if (!copied && typeof document !== 'undefined' && document.body && document.execCommand) {
+    if (typeof document !== 'undefined' && document.body && document.execCommand) {
         try {
             const temp = document.createElement('textarea');
-            temp.value = edgeUrl;
+            temp.value = value;
             temp.style.position = 'fixed';
             temp.style.opacity = '0';
             document.body.appendChild(temp);
             temp.select();
-            copied = document.execCommand('copy');
+            const ok = document.execCommand('copy');
             document.body.removeChild(temp);
+            return Boolean(ok);
         } catch (err) {
-            copied = false;
+            return false;
         }
     }
+    return false;
+}
+
+async function copyEdgeInspectUrl() {
+    const edgeUrl = 'edge://inspect/#remote-debugging';
+    const copyBtn = document.getElementById('btnCopyEdgeInspect');
+    const badge = document.getElementById('openBrowserStatusBadge');
+    const copied = await copyTextToClipboard(edgeUrl);
 
     if (copyBtn) {
         copyBtn.textContent = copied ? 'Copied! Paste in a new Edge tab' : 'edge://inspect/#remote-debugging';
@@ -558,19 +539,22 @@ async function copyEdgeInspectUrl() {
 
 function insertPresetTask(sampleText) {
     const textarea = document.getElementById('taskDirectiveInputBox');
+    if (!textarea) return;
     textarea.value = sampleText;
     textarea.focus();
 }
 
 function flushTerminalScreen() {
-    document.getElementById('logsDisplaySection').innerHTML = '';
+    const consoleArea = document.getElementById('logsDisplaySection');
+    if (consoleArea) consoleArea.innerHTML = '';
 }
 
 function appendLogItem(logText, styleFlag = '') {
     const consoleArea = document.getElementById('logsDisplaySection');
+    if (!consoleArea) return;
     const rowElement = document.createElement('div');
     rowElement.className = `terminal-entry ${styleFlag}`;
-    rowElement.textContent = logText;
+    rowElement.textContent = String(logText ?? '');
     consoleArea.appendChild(rowElement);
     consoleArea.scrollTop = consoleArea.scrollHeight;
 }
@@ -712,6 +696,10 @@ async function uploadDocumentFile(file) {
         showDocumentUploadFeedback('Only .txt or .md files are supported.', true);
         return false;
     }
+    if (typeof file.size === 'number' && file.size > 512 * 1024) {
+        showDocumentUploadFeedback('Document exceeds maximum allowed size (512 KB).', true);
+        return false;
+    }
 
     let textContent = '';
     try {
@@ -735,7 +723,7 @@ async function uploadDocumentFile(file) {
                 content: textContent,
             }),
         });
-        const packet = await res.json();
+        const packet = await res.json().catch(() => ({}));
         if (!res.ok || !packet.success) {
             showDocumentUploadFeedback(packet.error || 'Failed to upload document.', true);
             return false;
@@ -848,9 +836,10 @@ function triggerBrowserWorkflow() {
     logsDisplaySection.style.display = 'flex';
     summaryDisplayCard.style.display = 'none';
     flushTerminalScreen();
+    const standby = resolveStandbyProviderInfo();
     updateActiveModelDisplay({
-        provider: cachedEnvKeys.gemini ? 'gemini' : (cachedEnvKeys.groq ? 'groq' : (cachedEnvKeys.openrouter ? 'openrouter' : '')),
-        provider_label: cachedEnvKeys.gemini ? 'Google Gemini' : (cachedEnvKeys.groq ? 'Groq' : (cachedEnvKeys.openrouter ? 'OpenRouter' : 'Initializing')),
+        provider: standby.provider,
+        provider_label: standby.label,
         model: 'starting...',
         switch_count: 0,
     });
@@ -910,7 +899,7 @@ function triggerBrowserWorkflow() {
         try {
             const receivedPacket = JSON.parse(eventPacket.data);
             if (receivedPacket.type === 'status') {
-                appendLogItem(receivedPacket.text, 'entry-status');
+                appendLogItem(receivedPacket.text || '', 'entry-status');
             } else if (receivedPacket.type === 'model_status') {
                 updateActiveModelDisplay(receivedPacket);
                 if (receivedPacket.text) {
@@ -920,7 +909,9 @@ function triggerBrowserWorkflow() {
                     );
                 }
             } else if (receivedPacket.type === 'log') {
-                appendLogItem(receivedPacket.text);
+                if (receivedPacket.text !== undefined && receivedPacket.text !== null) {
+                    appendLogItem(receivedPacket.text);
+                }
             } else if (receivedPacket.type === 'verification_required') {
                 const card = document.getElementById('humanVerificationCard');
                 const promptDesc = document.getElementById('verificationPromptMessage');
@@ -986,16 +977,19 @@ function triggerBrowserWorkflow() {
                 const card = document.getElementById('humanVerificationCard');
                 if (card) card.style.display = 'none';
                 hideMissingInfoWarningCard();
-                retainedResearchOutput = receivedPacket.text;
-                summaryDisplayCard.style.display = 'flex';
-                summaryContentContainer.innerHTML = marked.parse(receivedPacket.text);
+                const resultText = String(receivedPacket.text ?? '');
+                retainedResearchOutput = resultText;
+                if (summaryDisplayCard) summaryDisplayCard.style.display = 'flex';
+                if (summaryContentContainer) summaryContentContainer.innerHTML = renderSafeMarkdown(resultText);
                 const statusHeadingElement = document.getElementById('summaryStatusHeading');
-                if (receivedPacket.success) {
-                    statusHeadingElement.innerHTML = `${SVG_ICONS.check}<span>Task Completed Successfully</span>`;
-                    statusHeadingElement.style.color = '#38bdf8';
-                } else {
-                    statusHeadingElement.innerHTML = '<span>Task Finished with Notice</span>';
-                    statusHeadingElement.style.color = '#fbbf24';
+                if (statusHeadingElement) {
+                    if (receivedPacket.success) {
+                        statusHeadingElement.innerHTML = `${SVG_ICONS.check}<span>Task Completed Successfully</span>`;
+                        statusHeadingElement.style.color = '#38bdf8';
+                    } else {
+                        statusHeadingElement.innerHTML = '<span>Task Finished with Notice</span>';
+                        statusHeadingElement.style.color = '#fbbf24';
+                    }
                 }
                 refreshHistoryAfterOutcome();
             } else if (receivedPacket.type === 'stopped') {
@@ -1008,7 +1002,7 @@ function triggerBrowserWorkflow() {
                 const card = document.getElementById('humanVerificationCard');
                 if (card) card.style.display = 'none';
                 hideMissingInfoWarningCard();
-                appendLogItem(receivedPacket.text, 'entry-err');
+                appendLogItem(receivedPacket.text || 'An error occurred during task execution.', 'entry-err');
                 refreshHistoryAfterOutcome();
             } else if (receivedPacket.type === 'done') {
                 finishTaskStreamUi();
@@ -1083,10 +1077,33 @@ async function stopBrowserWorkflow() {
 }
 
 function escapeHtml(rawString) {
-    if (!rawString) return '';
-    const tempDiv = document.createElement('div');
-    tempDiv.textContent = rawString;
-    return tempDiv.innerHTML;
+    if (rawString === null || rawString === undefined) return '';
+    return String(rawString)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function sanitizeRenderedHtml(htmlString) {
+    return String(htmlString || '')
+        .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '')
+        .replace(/<\/?(?:iframe|object|embed|form|meta|base|link|style)\b[^>]*>/gi, '')
+        .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+        .replace(/(href|src|action)\s*=\s*(["'])\s*(?:javascript|vbscript|data:text\/html)\s*:[^"']*\2/gi, '$1=$2#$2');
+}
+
+function renderSafeMarkdown(rawText) {
+    const text = String(rawText ?? '');
+    if (typeof marked !== 'undefined' && marked && typeof marked.parse === 'function') {
+        try {
+            return sanitizeRenderedHtml(marked.parse(text));
+        } catch (err) {
+            // Fall through to escaped plain text fallback
+        }
+    }
+    return escapeHtml(text).replace(/\n/g, '<br>');
 }
 
 async function confirmVerificationDone() {
@@ -1102,8 +1119,11 @@ async function confirmVerificationDone() {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({}),
         });
-        const packet = await res.json();
-        if (res.ok && packet.success) {
+        const packet = await res.json().catch(() => ({}));
+        if (!res.ok) {
+            throw new Error(packet.error || `HTTP ${res.status}`);
+        }
+        if (packet.success) {
             appendLogItem(`${packet.message || 'Verification confirmation sent to browser agent.'}`, 'entry-status');
             const card = document.getElementById('humanVerificationCard');
             if (card) card.style.display = 'none';
@@ -1134,8 +1154,11 @@ async function continueMissingInfo() {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({}),
         });
-        const packet = await res.json();
-        if (res.ok && packet.success) {
+        const packet = await res.json().catch(() => ({}));
+        if (!res.ok) {
+            throw new Error(packet.error || `HTTP ${res.status}`);
+        }
+        if (packet.success) {
             appendLogItem(`${packet.message || 'Continue confirmed. Resuming browser agent...'}`, 'entry-status');
             hideMissingInfoWarningCard();
         } else {
@@ -1151,29 +1174,29 @@ async function continueMissingInfo() {
     }
 }
 
-function duplicateSummaryContent() {
-    if (retainedResearchOutput) {
-        navigator.clipboard.writeText(retainedResearchOutput).then(() => {
-            showUiToast('Result summary copied to clipboard.', 'success');
-        });
-    }
+async function duplicateSummaryContent() {
+    if (!retainedResearchOutput) return;
+    const copied = await copyTextToClipboard(retainedResearchOutput);
+    showUiToast(copied ? 'Result summary copied to clipboard.' : 'Could not copy summary to clipboard.', copied ? 'success' : 'warn');
 }
 
 function routeFindingsToDialogue() {
     if (!retainedResearchOutput) return;
     const bannerBox = document.getElementById('researchMemoryBanner');
     const previewArea = document.getElementById('findingsSnippetBody');
+    const chatInput = document.getElementById('chatQueryInputBox');
 
-    previewArea.innerHTML = marked.parse(retainedResearchOutput);
-    bannerBox.style.display = 'flex';
+    if (previewArea) previewArea.innerHTML = renderSafeMarkdown(retainedResearchOutput);
+    if (bannerBox) bannerBox.style.display = 'flex';
 
     switchApplicationView('chat');
-    document.getElementById('chatQueryInputBox').placeholder = 'Ask questions about the web research findings...';
+    if (chatInput) chatInput.placeholder = 'Ask questions about the web research findings...';
 }
 
 function toggleMemoryPanel() {
     const findingsContainer = document.getElementById('findingsSnippetBody');
     const actionElement = document.getElementById('btnToggleMemory');
+    if (!findingsContainer || !actionElement) return;
     if (findingsContainer.style.display === 'none') {
         findingsContainer.style.display = 'block';
         actionElement.textContent = 'Collapse';
@@ -1183,23 +1206,24 @@ function toggleMemoryPanel() {
     }
 }
 
-function duplicateContextToClipboard() {
-    if (retainedResearchOutput) {
-        navigator.clipboard.writeText(retainedResearchOutput).then(() => {
-            showUiToast('Research context copied to clipboard.', 'success');
-        });
-    }
+async function duplicateContextToClipboard() {
+    if (!retainedResearchOutput) return;
+    const copied = await copyTextToClipboard(retainedResearchOutput);
+    showUiToast(copied ? 'Research context copied to clipboard.' : 'Could not copy context to clipboard.', copied ? 'success' : 'warn');
 }
 
 function clearContextMemory() {
     retainedResearchOutput = '';
-    document.getElementById('researchMemoryBanner').style.display = 'none';
-    document.getElementById('chatQueryInputBox').placeholder = 'Ask AI anything... (Enter to send, Shift+Enter for newline)';
+    const banner = document.getElementById('researchMemoryBanner');
+    const chatInput = document.getElementById('chatQueryInputBox');
+    if (banner) banner.style.display = 'none';
+    if (chatInput) chatInput.placeholder = 'Ask AI anything... (Enter to send, Shift+Enter for newline)';
 }
 
 function resetDialogueHistory() {
     conversationHistoryRecords = [];
     const threadDisplay = document.getElementById('chatThreadDisplay');
+    if (!threadDisplay) return;
     threadDisplay.innerHTML = `
         <div class="message-row row-ai">
             <div class="avatar avatar-ai" aria-hidden="true">${SVG_ICONS.aiAvatar}</div>
@@ -1212,12 +1236,14 @@ function resetDialogueHistory() {
 
 function dispatchPresetChatQuestion(questionText) {
     const promptField = document.getElementById('chatQueryInputBox');
+    if (!promptField) return;
     promptField.value = questionText;
     sendUserQuery();
 }
 
 function appendMessageBubble(speakerRole, bubbleHtml) {
     const threadDisplay = document.getElementById('chatThreadDisplay');
+    if (!threadDisplay) return;
     const bubbleRow = document.createElement('div');
     bubbleRow.className = `message-row ${speakerRole === 'user' ? 'row-user' : 'row-ai'}`;
 
@@ -1228,9 +1254,9 @@ function appendMessageBubble(speakerRole, bubbleHtml) {
     const textBubble = document.createElement('div');
     textBubble.className = `bubble ${speakerRole === 'user' ? 'bubble-user' : 'bubble-ai markdown-surface'}`;
     if (speakerRole === 'user') {
-        textBubble.textContent = bubbleHtml;
+        textBubble.textContent = String(bubbleHtml ?? '');
     } else {
-        textBubble.innerHTML = marked.parse(bubbleHtml);
+        textBubble.innerHTML = renderSafeMarkdown(bubbleHtml);
     }
 
     bubbleRow.appendChild(speakerIcon);
@@ -1239,18 +1265,24 @@ function appendMessageBubble(speakerRole, bubbleHtml) {
     threadDisplay.scrollTop = threadDisplay.scrollHeight;
 }
 
+let isChatSending = false;
+
 async function sendUserQuery() {
+    if (isChatSending) return;
     const promptField = document.getElementById('chatQueryInputBox');
+    if (!promptField) return;
     const userQueryText = promptField.value.trim();
     if (!userQueryText) return;
 
+    isChatSending = true;
     appendMessageBubble('user', userQueryText);
     promptField.value = '';
 
     const thinkingBox = document.getElementById('thinkingIndicatorBox');
     const dispatchQueryButton = document.getElementById('dispatchQueryButton');
-    thinkingBox.style.display = 'flex';
-    dispatchQueryButton.disabled = true;
+    const threadDisplay = document.getElementById('chatThreadDisplay');
+    if (thinkingBox) thinkingBox.style.display = 'flex';
+    if (dispatchQueryButton) dispatchQueryButton.disabled = true;
 
     try {
         const networkCallResult = await fetch('/api/chat', {
@@ -1262,18 +1294,21 @@ async function sendUserQuery() {
                 context: retainedResearchOutput,
             }),
         });
-        const serverPacket = await networkCallResult.json();
-        const replyText = serverPacket.reply || serverPacket.error || 'No response returned.';
+        const serverPacket = await networkCallResult.json().catch(() => ({}));
+        const replyText = serverPacket.reply || serverPacket.error || `Request failed (HTTP ${networkCallResult.status}).`;
 
         appendMessageBubble('ai', replyText);
-        conversationHistoryRecords.push({ role: 'user', text: userQueryText });
-        conversationHistoryRecords.push({ role: 'assistant', text: replyText });
+        if (networkCallResult.ok && !serverPacket.error && !serverPacket.is_api_limit) {
+            conversationHistoryRecords.push({ role: 'user', text: userQueryText });
+            conversationHistoryRecords.push({ role: 'assistant', text: replyText });
+        }
     } catch (networkFault) {
         appendMessageBubble('ai', `❌ Connection failure: ${networkFault.message}`);
     } finally {
-        thinkingBox.style.display = 'none';
-        dispatchQueryButton.disabled = false;
-        document.getElementById('chatThreadDisplay').scrollTop = document.getElementById('chatThreadDisplay').scrollHeight;
+        isChatSending = false;
+        if (thinkingBox) thinkingBox.style.display = 'none';
+        if (dispatchQueryButton) dispatchQueryButton.disabled = false;
+        if (threadDisplay) threadDisplay.scrollTop = threadDisplay.scrollHeight;
     }
 }
 

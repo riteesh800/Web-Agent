@@ -136,6 +136,14 @@ class HumanVerificationCoordinator:
     def resolve_verification(self) -> bool:
         if self.active_gate and not self.active_gate.is_set():
             self.active_gate.set()
+            if self._listener:
+                try:
+                    self._listener({
+                        "type": "verification_completed",
+                        "text": "Verification confirmed. Resuming browser agent...",
+                    })
+                except Exception:
+                    pass
             return True
         return False
 
@@ -786,28 +794,35 @@ class BrowserSessionManager:
 
     @staticmethod
     def extract_task_conclusion(execution_output: Any) -> Tuple[str, bool]:
+        if execution_output is None:
+            return "❌ **Automation Error:**\n\nExecution stopped unexpectedly without a result.", False
+
         extracted_summary = ""
-        if execution_output.final_result() and str(execution_output.final_result()).strip():
-            extracted_summary = str(execution_output.final_result()).strip()
-        elif getattr(execution_output, "text", None) and str(execution_output.text).strip():
-            extracted_summary = str(execution_output.text).strip()
-        elif getattr(execution_output, "output", None) and str(execution_output.output).strip() != "None":
-            extracted_summary = str(execution_output.output).strip()
-        elif getattr(execution_output, "messages", None):
-            tail_msg = last_text(execution_output.messages)
-            if tail_msg and tail_msg.strip():
-                extracted_summary = tail_msg.strip()
+        final_res = execution_output.final_result() if hasattr(execution_output, "final_result") else None
+        status = getattr(execution_output, "status", "completed")
+        fault_memo = getattr(execution_output, "error", "") or ""
+
+        if final_res and str(final_res).strip():
+            extracted_summary = str(final_res).strip()
+        elif status != "error" or not fault_memo:
+            if getattr(execution_output, "text", None) and str(execution_output.text).strip():
+                extracted_summary = str(execution_output.text).strip()
+            elif getattr(execution_output, "output", None) and str(execution_output.output).strip() != "None":
+                extracted_summary = str(execution_output.output).strip()
+            elif getattr(execution_output, "messages", None):
+                tail_msg = last_text(execution_output.messages)
+                if tail_msg and tail_msg.strip():
+                    extracted_summary = tail_msg.strip()
 
         agent_success = getattr(execution_output, "success", None)
         is_valid_run = (
-            execution_output.status == "completed"
+            status == "completed"
             and not execution_output.has_errors()
             and bool(extracted_summary)
             and (agent_success is not False)
         )
 
         if not extracted_summary:
-            fault_memo = getattr(execution_output, "error", "") or ""
             connection_guidance = format_browser_connection_guidance(fault_memo) if fault_memo else None
             diagnostic_details = analyze_provider_exception(fault_memo) if fault_memo else None
             if connection_guidance:
@@ -819,11 +834,11 @@ class BrowserSessionManager:
                 )
             elif "402" in str(fault_memo) or "quota" in str(fault_memo).lower() or "credits" in str(fault_memo).lower():
                 extracted_summary = "⚠️ **Browser credits exhausted (402 Quota)**\nPlease provide a free alternative token in configuration."
-            elif execution_output.status == "error":
+            elif status == "error":
                 extracted_summary = f"❌ **Automation Error:**\n\n{fault_memo or 'Execution stopped unexpectedly.'}"
-            elif execution_output.status == "timeout":
+            elif status == "timeout":
                 extracted_summary = "⏱️ **Operation Timed Out**"
-            elif execution_output.status == "max_steps":
+            elif status == "max_steps":
                 extracted_summary = f"⚠️ **Step Limit Reached:** Completed {execution_output.steps} iterations without final yield."
             else:
                 extracted_summary = f"Notice: Process finished in {execution_output.steps} steps without returning text."

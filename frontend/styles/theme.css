@@ -340,6 +340,18 @@ body {
     border-color: rgba(16, 185, 129, 0.32);
 }
 
+.provider-openai {
+    background: rgba(59, 130, 246, 0.12);
+    color: #93c5fd;
+    border-color: rgba(59, 130, 246, 0.34);
+}
+
+.provider-anthropic {
+    background: rgba(249, 115, 22, 0.12);
+    color: #fdba74;
+    border-color: rgba(249, 115, 22, 0.34);
+}
+
 /* ==========================================================================
    Main Split Workspace Layout
    ========================================================================== */
@@ -1755,6 +1767,8 @@ textarea:focus {
     transform: translate(-50%, -50%);
     width: 92%;
     max-width: 480px;
+    max-height: 90vh;
+    overflow-y: auto;
     background: var(--bg-surface);
     border: 1px solid var(--border-default);
     border-radius: 14px;

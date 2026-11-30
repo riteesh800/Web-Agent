@@ -122,6 +122,7 @@ def _click_node_by_id(backend_node_id: int) -> dict[str, Any]:
             const r = el.getBoundingClientRect();
             if (!r.width || !r.height) return {ok: false, reason: 'hidden_or_zero_box'};
             const root = el.getRootNode();
+            const win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
             const pts = [
                 [0.5, 0.5], [0.25, 0.5], [0.75, 0.5], [0.5, 0.25], [0.5, 0.75]
             ];
@@ -129,7 +130,7 @@ def _click_node_by_id(backend_node_id: int) -> dict[str, Any]:
             for (const [fx, fy] of pts) {
                 const vx = r.left + r.width * fx;
                 const vy = r.top + r.height * fy;
-                if (vx < 0 || vy < 0 || vx >= window.innerWidth || vy >= window.innerHeight) continue;
+                if (vx < 0 || vy < 0 || vx >= win.innerWidth || vy >= win.innerHeight) continue;
                 const hit = (root && root.elementFromPoint ? root : document).elementFromPoint(vx, vy);
                 lastHit = hit;
                 if (!hit) continue;
@@ -149,8 +150,8 @@ def _click_node_by_id(backend_node_id: int) -> dict[str, Any]:
             }
             if (!lastHit) return {ok: false, reason: 'outside_viewport'};
             const hr = lastHit.getBoundingClientRect();
-            const fullOverlay = hr.width > window.innerWidth * 0.6 && hr.height > window.innerHeight * 0.6;
-            const stickyBar = hr.height <= 180 && (hr.top <= 20 || hr.bottom >= window.innerHeight - 20);
+            const fullOverlay = hr.width > win.innerWidth * 0.6 && hr.height > win.innerHeight * 0.6;
+            const stickyBar = hr.height <= 180 && (hr.top <= 20 || hr.bottom >= win.innerHeight - 20);
             const coverDesc = `${lastHit.tagName}${(lastHit.className && typeof lastHit.className === 'string') ? '.' + lastHit.className.trim().split(/\s+/).slice(0, 2).join('.') : ''} "${(lastHit.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 50)}"`;
             return {
                 ok: false,
@@ -217,7 +218,7 @@ def _find_and_prepare_target(query: str) -> dict[str, Any]:
             }}
 
             let chosen = null;
-            if (/^[#.\[]|[a-z]+\[/.test(raw.trim())) {{
+            if (/^[#.\\[]|[a-z]+\\[/.test(raw.trim())) {{
                 try {{
                     const matches = [...document.querySelectorAll(raw.trim())].filter(isVis);
                     if (matches.length) chosen = matches[0];
@@ -259,13 +260,14 @@ def _find_and_prepare_target(query: str) -> dict[str, Any]:
             r = chosen.getBoundingClientRect();
 
             const root = chosen.getRootNode();
+            const win = (chosen.ownerDocument && chosen.ownerDocument.defaultView) || window;
             const pts = [[0.5, 0.5], [0.25, 0.5], [0.75, 0.5], [0.5, 0.25], [0.5, 0.75]];
             let chosenPt = null;
             let lastHit = null;
             for (const [fx, fy] of pts) {{
                 const vx = r.left + r.width * fx;
                 const vy = r.top + r.height * fy;
-                if (vx < 0 || vy < 0 || vx >= window.innerWidth || vy >= window.innerHeight) continue;
+                if (vx < 0 || vy < 0 || vx >= win.innerWidth || vy >= win.innerHeight) continue;
                 const hit = (root && root.elementFromPoint ? root : document).elementFromPoint(vx, vy);
                 lastHit = hit;
                 if (!hit) continue;
@@ -276,7 +278,7 @@ def _find_and_prepare_target(query: str) -> dict[str, Any]:
             }}
             if (!chosenPt) {{
                 const hr = lastHit ? lastHit.getBoundingClientRect() : null;
-                const fullOverlay = hr && hr.width > window.innerWidth * 0.6 && hr.height > window.innerHeight * 0.6;
+                const fullOverlay = hr && hr.width > win.innerWidth * 0.6 && hr.height > win.innerHeight * 0.6;
                 const coverDesc = lastHit ? `${{lastHit.tagName}} "${{(lastHit.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 50)}}"` : 'viewport';
                 return {{ok: false, reason: fullOverlay ? 'covered_by_overlay' : 'covered', cover: coverDesc}};
             }}
@@ -396,7 +398,8 @@ def dom_overview(query: str = "", max_items: int = 80) -> str:
             const inputsOut = [];
             for (const el of all.filter(e => e.matches && e.matches('input, textarea, select') && isVis(e)).slice(0, 25)) {{
                 const [x, y] = coords(el);
-                const lbl = clean(el.getAttribute('aria-label') || el.placeholder || el.name || el.id || '', 60);
+                const labelText = (el.labels && el.labels[0]) ? el.labels[0].innerText : '';
+                const lbl = clean(el.getAttribute('aria-label') || el.placeholder || labelText || el.name || el.id || '', 60);
                 const val = el.type === 'password' ? '***' : clean(el.value || '', 40);
                 inputsOut.push(`- <${{el.tagName.toLowerCase()}} type="${{el.type || ''}}"> "${{lbl}}" val="${{val}}" @(${{x}},${{y}})`);
             }}
@@ -504,7 +507,7 @@ def inspect_visual_grid(filter_text: str = "") -> str:
                 const txt = clean(el.innerText || el.getAttribute('aria-label') || el.getAttribute('title') || el.dataset?.seat || '', 50);
                 const cls = typeof el.className === 'string' ? el.className : '';
                 const inGridContainer = !!(el.parentElement && el.parentElement.closest && el.parentElement.closest(gridAncSel));
-                const shortGridToken = /^[A-Z]{{0,2}}\d{{1,3}}$|^\d{{1,2}}:\d{{2}}/.test(txt);
+                const shortGridToken = /^[A-Z]{{0,2}}\\d{{1,3}}$|^\\d{{1,2}}:\\d{{2}}/.test(txt);
                 const looksLikeGridItem = (
                     el.hasAttribute('data-seat') ||
                     el.getAttribute('role') === 'gridcell' ||

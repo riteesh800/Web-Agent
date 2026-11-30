@@ -48,11 +48,8 @@ def validate_document_payload(filename: str, payload: bytes | str) -> Tuple[str,
 
     try:
         decoded_text = raw_bytes.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        try:
-            decoded_text = raw_bytes.decode("utf-8")
-        except UnicodeDecodeError as exc:
-            raise ValueError("Document must be valid UTF-8 plain text (.txt or .md).") from exc
+    except UnicodeDecodeError as exc:
+        raise ValueError("Document must be valid UTF-8 plain text (.txt or .md).") from exc
 
     normalized = decoded_text.replace("\r\n", "\n").replace("\r", "\n").strip()
     if not normalized:

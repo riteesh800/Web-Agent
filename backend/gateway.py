@@ -2,6 +2,7 @@ import asyncio
 import inspect
 import json
 import logging
+import os
 import threading
 import webbrowser
 from typing import Any, Optional
@@ -46,6 +47,30 @@ from browser_use import Agent
 service_logger = logging.getLogger("web_agent.gateway")
 
 
+async def _read_json_dict(incoming_call) -> dict[str, Any]:
+    try:
+        payload = await incoming_call.json()
+    except Exception as exc:
+        raise ValueError(f"Invalid JSON request body: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise ValueError("Request body must be a JSON object.")
+    return payload
+
+
+def _parse_bool_flag(value: Any, default: bool = False) -> bool:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in {"1", "true", "yes", "on"}:
+            return True
+        if lowered in {"0", "false", "no", "off", ""}:
+            return False
+    return bool(value)
+
+
 async def render_main_interface(incoming_call):
     index_document = ConfigRegistry.ui_directory / "index.html"
     if not index_document.exists():
@@ -88,59 +113,68 @@ async def get_task_history_action(incoming_call):
 
 async def record_task_history_action(incoming_call):
     try:
-        payload_dict = await incoming_call.json()
-        task_str = payload_dict.get("task", "").strip()
-        is_success = bool(payload_dict.get("succeeded", False))
+        payload_dict = await _read_json_dict(incoming_call)
+        task_str = str(payload_dict.get("task") or "").strip()
+        is_success = _parse_bool_flag(payload_dict.get("succeeded"), default=False)
         if task_str:
             TaskHistoryDatabase.record_task(task_str, is_success)
         history_records = TaskHistoryDatabase.get_recent_tasks(limit=10)
         return JSONResponse({"success": True, "history": history_records})
+    except ValueError as validation_err:
+        return JSONResponse({"error": str(validation_err)}, status_code=400)
     except Exception as caught_fault:
         return JSONResponse({"error": str(caught_fault)}, status_code=500)
 
 
 async def test_key_action(incoming_call):
     try:
-        payload_dict = await incoming_call.json()
-        provider_name = (payload_dict.get("provider", "")).strip().lower()
-        key_val = (payload_dict.get("key", "")).strip()
+        payload_dict = await _read_json_dict(incoming_call)
+        provider_name = str(payload_dict.get("provider") or "").strip().lower()
+        key_val = str(payload_dict.get("key") or "").strip()
 
         if not key_val:
             return JSONResponse({"success": False, "error": "Please enter an API key to test."}, status_code=200)
 
-        if provider_name == "openrouter":
-            import openai
-            client = openai.OpenAI(base_url="https://openrouter.ai/api/v1", api_key=key_val, timeout=12.0)
-            client.models.list()
-            return JSONResponse({"success": True, "message": "api test success"})
+        def _probe_provider() -> dict[str, Any]:
+            if provider_name == "openrouter":
+                import openai
+                client = openai.OpenAI(base_url="https://openrouter.ai/api/v1", api_key=key_val, timeout=12.0)
+                client.models.list()
+                return {"success": True, "message": "api test success"}
 
-        elif provider_name == "gemini":
-            from google import genai
-            client = genai.Client(api_key=key_val)
-            client.models.generate_content(model="gemini-flash-lite-latest", contents="hi")
-            return JSONResponse({"success": True, "message": "api test success"})
+            if provider_name == "gemini":
+                from google import genai
+                client = genai.Client(api_key=key_val)
+                client.models.generate_content(model="gemini-flash-lite-latest", contents="hi")
+                return {"success": True, "message": "api test success"}
 
-        elif provider_name == "groq":
-            import openai
-            client = openai.OpenAI(base_url="https://api.groq.com/openai/v1", api_key=key_val, timeout=12.0)
-            client.models.list()
-            return JSONResponse({"success": True, "message": "api test success"})
+            if provider_name == "groq":
+                import openai
+                client = openai.OpenAI(base_url="https://api.groq.com/openai/v1", api_key=key_val, timeout=12.0)
+                client.models.list()
+                return {"success": True, "message": "api test success"}
 
-        elif provider_name == "openai":
-            import openai
-            client = openai.OpenAI(api_key=key_val, timeout=12.0)
-            client.models.list()
-            return JSONResponse({"success": True, "message": "api test success"})
+            if provider_name == "openai":
+                import openai
+                client = openai.OpenAI(api_key=key_val, timeout=12.0)
+                client.models.list()
+                return {"success": True, "message": "api test success"}
 
-        elif provider_name == "anthropic":
-            import anthropic
-            client = anthropic.Anthropic(api_key=key_val, timeout=12.0)
-            client.models.list()
-            return JSONResponse({"success": True, "message": "api test success"})
+            if provider_name == "anthropic":
+                import anthropic
+                client = anthropic.Anthropic(api_key=key_val, timeout=12.0)
+                client.models.list()
+                return {"success": True, "message": "api test success"}
 
-        else:
-            return JSONResponse({"success": False, "error": f"Unknown provider: {provider_name}"}, status_code=200)
+            return {"success": False, "error": f"Unknown provider: {provider_name}"}
 
+        probe_result = await asyncio.wait_for(asyncio.to_thread(_probe_provider), timeout=15.0)
+        return JSONResponse(probe_result, status_code=200)
+
+    except asyncio.TimeoutError:
+        return JSONResponse({"success": False, "error": "API validation timed out after 15s."}, status_code=200)
+    except ValueError as validation_err:
+        return JSONResponse({"success": False, "error": str(validation_err)}, status_code=200)
     except Exception as exc:
         err_msg = str(exc)
         if hasattr(exc, "message") and exc.message:
@@ -163,9 +197,9 @@ async def test_key_action(incoming_call):
 
 async def save_token_action(incoming_call):
     try:
-        payload_dict = await incoming_call.json()
-        raw_token_entry = payload_dict.get("key", "").strip()
-        provider_name = payload_dict.get("provider", "").strip().lower()
+        payload_dict = await _read_json_dict(incoming_call)
+        raw_token_entry = str(payload_dict.get("key") or "").strip()
+        provider_name = str(payload_dict.get("provider") or "").strip().lower()
 
         if not raw_token_entry:
             return JSONResponse({"error": "Empty credential provided"}, status_code=400)
@@ -179,16 +213,19 @@ async def save_token_action(incoming_call):
             return JSONResponse({"error": outcome_memo}, status_code=400)
 
         return JSONResponse({"success": True, "provider": vendor_title, "message": outcome_memo})
+    except ValueError as validation_err:
+        return JSONResponse({"error": str(validation_err)}, status_code=400)
     except Exception as caught_fault:
         return JSONResponse({"error": str(caught_fault)}, status_code=500)
 
 
 async def dialogue_turn_action(incoming_call):
     try:
-        payload_dict = await incoming_call.json()
-        client_question = payload_dict.get("message", "").strip()
-        prior_messages = payload_dict.get("history", [])
-        attached_findings = payload_dict.get("context", "").strip()
+        payload_dict = await _read_json_dict(incoming_call)
+        client_question = str(payload_dict.get("message") or "").strip()
+        raw_history = payload_dict.get("history", [])
+        prior_messages = raw_history if isinstance(raw_history, list) else []
+        attached_findings = str(payload_dict.get("context") or "").strip()
 
         if not client_question:
             return JSONResponse({"error": "Query message cannot be blank"}, status_code=400)
@@ -202,6 +239,8 @@ async def dialogue_turn_action(incoming_call):
         )
         return JSONResponse({"reply": assistant_statement})
 
+    except ValueError as validation_err:
+        return JSONResponse({"error": str(validation_err)}, status_code=400)
     except Exception as caught_fault:
         fault_diagnostic = analyze_provider_exception(caught_fault)
         if fault_diagnostic:
@@ -279,9 +318,9 @@ async def upload_document_action(incoming_call):
             filename = getattr(uploaded_file, "filename", "") or ""
             raw_payload = await uploaded_file.read()
         else:
-            payload_dict = await incoming_call.json()
-            filename = str(payload_dict.get("filename", "") or "")
-            raw_payload = str(payload_dict.get("content", "") or "")
+            payload_dict = await _read_json_dict(incoming_call)
+            filename = str(payload_dict.get("filename") or "")
+            raw_payload = str(payload_dict.get("content") or "")
 
         status = AttachedDocumentStore.get_store().set_document(filename, raw_payload)
         return JSONResponse({"success": True, **status})
@@ -301,10 +340,12 @@ async def delete_document_action(incoming_call):
 
 async def toggle_document_mode_action(incoming_call):
     try:
-        payload_dict = await incoming_call.json()
-        enabled = bool(payload_dict.get("enabled", False))
+        payload_dict = await _read_json_dict(incoming_call)
+        enabled = _parse_bool_flag(payload_dict.get("enabled"), default=False)
         status = AttachedDocumentStore.get_store().set_use_document(enabled)
         return JSONResponse({"success": True, **status})
+    except ValueError as validation_err:
+        return JSONResponse({"success": False, "error": str(validation_err)}, status_code=400)
     except Exception as caught_fault:
         return JSONResponse({"success": False, "error": str(caught_fault)}, status_code=500)
 
@@ -333,7 +374,15 @@ async def browser_agent_stream(incoming_call):
         or incoming_call.query_params.get("headless", "false")
     ).lower() == "true"
     use_open_flag = incoming_call.query_params.get("use_open_browser", "false").lower() == "true"
-    browser_mode = "attached" if use_open_flag else normalize_browser_mode(incoming_call.query_params.get("browser_mode"))
+    try:
+        browser_mode = "attached" if use_open_flag else normalize_browser_mode(incoming_call.query_params.get("browser_mode"))
+    except ValueError as mode_err:
+        mode_err_msg = str(mode_err)
+
+        async def _invalid_mode_stream():
+            yield f"data: {json.dumps({'type': 'error', 'text': mode_err_msg})}\n\n"
+            yield f"data: {json.dumps({'type': 'done'})}\n\n"
+        return StreamingResponse(_invalid_mode_stream(), media_type="text/event-stream")
     effective_background = False if browser_mode == "attached" else is_background
     use_doc_param = incoming_call.query_params.get("use_document")
     doc_id_param = (incoming_call.query_params.get("doc_id") or "").strip() or None
@@ -397,9 +446,18 @@ async def browser_agent_stream(incoming_call):
 
     doc_store.register_toggle_listener(_on_doc_toggle_changed)
 
+    initial_doc_id = active_doc["doc_id"] if active_doc else None
+    hook_state = {"ever_toggled": False}
+
     def _live_doc_context_hook() -> Optional[str]:
         current_enabled = doc_store.is_enabled()
-        if current_enabled == run_use_document:
+        snapshot = doc_store.get_document_snapshot() if current_enabled else None
+        current_doc_id = snapshot["doc_id"] if snapshot else None
+        if current_enabled != run_use_document:
+            hook_state["ever_toggled"] = True
+        elif current_enabled and current_doc_id != initial_doc_id:
+            hook_state["ever_toggled"] = True
+        if current_enabled == run_use_document and not hook_state["ever_toggled"]:
             return None
         if not current_enabled:
             return (
@@ -407,7 +465,6 @@ async def browser_agent_stream(incoming_call):
                 "Stop using any attached document and do NOT pause for missing document info; "
                 "fill remaining fields normally based on the task message.]"
             )
-        snapshot = doc_store.get_document_snapshot()
         if not snapshot:
             return None
         return (
@@ -463,9 +520,8 @@ async def browser_agent_stream(incoming_call):
                     "stop_event": stop_event,
                     "task_goal": goal_directive,
                     "persist_history": True,
+                    "dynamic_context_hook": _live_doc_context_hook,
                 }
-                if run_use_document or doc_store.get_document_snapshot() is not None:
-                    llm_kwargs["dynamic_context_hook"] = _live_doc_context_hook
 
                 llm_task = asyncio.create_task(
                     asyncio.to_thread(
@@ -474,37 +530,46 @@ async def browser_agent_stream(incoming_call):
                         **llm_kwargs,
                     )
                 )
-                if browser_mode == "attached":
-                    await ensure_edge_debugging_ready(
-                        on_status=_publish_status,
-                        stop_event=stop_event,
-                    )
-                    browser_handle = await manager_handle.acquire_session(
-                        background_operation=False,
-                        browser_mode="attached",
-                    )
-                    if getattr(browser_handle, "kind", None) == "cdp" and not getattr(browser_handle, "_env", None):
-                        _publish_status(
-                            "Connecting to Microsoft Edge — click 'Allow' if Edge shows an 'Allow remote debugging?' prompt..."
+                try:
+                    if browser_mode == "attached":
+                        await ensure_edge_debugging_ready(
+                            on_status=_publish_status,
+                            stop_event=stop_event,
                         )
-                    ui_netloc = getattr(getattr(incoming_call, "url", None), "netloc", None)
-                    await ensure_attached_working_tab(browser_handle, ui_netloc=ui_netloc)
-                    if getattr(browser_handle, "kind", None) == "cdp" and callable(getattr(browser_handle, "_daemon_name", None)):
-                        daemon_id = browser_handle._daemon_name()
-                        if isinstance(daemon_id, str) and daemon_id:
-                            try:
-                                from browser_use.browser.browser import _daemon_cdp
-                                await asyncio.to_thread(_daemon_cdp, daemon_id, "Page.bringToFront")
-                            except Exception:
-                                pass
-                else:
-                    browser_handle = await manager_handle.acquire_session(background_operation=effective_background)
-                    if (
-                        getattr(browser_handle, "_env", None) is None
-                        and asyncio.iscoroutinefunction(getattr(browser_handle, "start", None))
-                    ):
-                        await browser_handle.start()
-                llm_runtime = await llm_task
+                        browser_handle = await manager_handle.acquire_session(
+                            background_operation=False,
+                            browser_mode="attached",
+                        )
+                        if getattr(browser_handle, "kind", None) == "cdp" and not getattr(browser_handle, "_env", None):
+                            _publish_status(
+                                "Connecting to Microsoft Edge — click 'Allow' if Edge shows an 'Allow remote debugging?' prompt..."
+                            )
+                        ui_netloc = getattr(getattr(incoming_call, "url", None), "netloc", None)
+                        await ensure_attached_working_tab(browser_handle, ui_netloc=ui_netloc)
+                        if getattr(browser_handle, "kind", None) == "cdp" and callable(getattr(browser_handle, "_daemon_name", None)):
+                            daemon_id = browser_handle._daemon_name()
+                            if isinstance(daemon_id, str) and daemon_id:
+                                try:
+                                    from browser_use.browser.browser import _daemon_cdp
+                                    await asyncio.to_thread(_daemon_cdp, daemon_id, "Page.bringToFront")
+                                except Exception:
+                                    pass
+                    else:
+                        browser_handle = await manager_handle.acquire_session(background_operation=effective_background)
+                        if (
+                            getattr(browser_handle, "_env", None) is None
+                            and asyncio.iscoroutinefunction(getattr(browser_handle, "start", None))
+                        ):
+                            await browser_handle.start()
+                    llm_runtime = await llm_task
+                except BaseException:
+                    if not llm_task.done():
+                        llm_task.cancel()
+                    try:
+                        await llm_task
+                    except BaseException:
+                        pass
+                    raise
                 if llm_runtime is None and not ConfigRegistry.lookup_secret("BROWSER_USE_API_KEY"):
                     raise ValueError(
                         "No AI provider API keys configured (Gemini, Groq, or OpenRouter). "
@@ -613,7 +678,8 @@ async def browser_agent_stream(incoming_call):
             except Exception as history_fault:
                 service_logger.warning(f"Could not record history: {history_fault}")
 
-            yield f"data: {json.dumps({'type': 'result', 'text': extracted_text, 'success': is_healthy, 'is_api_limit': not is_healthy and bool(analyze_provider_exception(extracted_text))})}\n\n"
+            raw_error_detail = getattr(loop_outcome, "error", None) or extracted_text
+            yield f"data: {json.dumps({'type': 'result', 'text': extracted_text, 'success': is_healthy, 'is_api_limit': not is_healthy and bool(analyze_provider_exception(raw_error_detail))})}\n\n"
 
         except asyncio.CancelledError:
             if async_worker is not None and not async_worker.done():
@@ -654,11 +720,12 @@ async def browser_agent_stream(incoming_call):
                     else:
                         yield f"data: {json.dumps({'type': 'error', 'text': str(caught_fault)})}\n\n"
         finally:
-            coordinator.register_listener(None)
-            coordinator.reset()
-            missing_info_coordinator.register_listener(None)
-            missing_info_coordinator.reset()
-            doc_store.register_toggle_listener(None)
+            if getattr(task_coordinator, "run_id", run_id) == run_id:
+                coordinator.register_listener(None)
+                coordinator.reset()
+                missing_info_coordinator.register_listener(None)
+                missing_info_coordinator.reset()
+                doc_store.register_toggle_listener(None)
             task_coordinator.finish_run(run_id)
             agent_logger_handle.removeHandler(collector_broker)
             yield f"data: {json.dumps({'type': 'done'})}\n\n"
@@ -737,17 +804,39 @@ def build_server_app() -> Starlette:
     return Starlette(routes=configured_routes)
 
 
-def start_web_server(network_host: str = "127.0.0.1", port_number: int = 5000, trigger_browser: bool = True):
+def start_web_server(
+    network_host: Optional[str] = None,
+    port_number: Optional[int] = None,
+    trigger_browser: Optional[bool] = None,
+):
+    ConfigRegistry.sync_environment()
+    resolved_host = network_host or ConfigRegistry.lookup_secret("BROWSER_AGENT_HOST", "HOST") or "127.0.0.1"
+    if port_number is None:
+        raw_port = int(ConfigRegistry.read_numeric_setting("BROWSER_AGENT_PORT", 0))
+        if raw_port <= 0:
+            raw_port = int(ConfigRegistry.read_numeric_setting("PORT", 5000))
+        resolved_port = max(1, min(65535, raw_port))
+    else:
+        resolved_port = port_number
+
+    if trigger_browser is None:
+        env_open = os.getenv("BROWSER_AGENT_OPEN_BROWSER")
+        resolved_trigger = _parse_bool_flag(env_open, default=True) if env_open is not None else True
+    else:
+        resolved_trigger = trigger_browser
+
     application_hub = build_server_app()
 
-    if trigger_browser:
+    if resolved_trigger:
+        browser_host = "127.0.0.1" if resolved_host in {"0.0.0.0", "::"} else resolved_host
+
         def _spawn_browser():
             import time
             time.sleep(1.0)
-            webbrowser.open(f"http://{network_host}:{port_number}")
+            webbrowser.open(f"http://{browser_host}:{resolved_port}")
         threading.Thread(target=_spawn_browser, daemon=True).start()
 
-    uvicorn.run(application_hub, host=network_host, port=port_number, log_level="warning")
+    uvicorn.run(application_hub, host=resolved_host, port=resolved_port, log_level="warning")
 
 
 if __name__ == "__main__":

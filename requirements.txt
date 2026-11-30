@@ -5,6 +5,7 @@ playwright>=1.40.0
 # Web Backend & Server
 starlette>=0.40.0
 uvicorn>=0.30.0
+python-multipart>=0.0.9
 
 # AI Model Providers & LLM APIs
 openai>=1.40.0

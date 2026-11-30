@@ -58,7 +58,7 @@ A full-stack web application that combines **autonomous browser automation** (vi
    playwright install
    ```
 
-2. **Configure API keys** — Add your keys to `agent_secrets.env`:
+2. **Configure API keys** — Add your keys to `.env`:
    ```env
    OPENROUTER_API_KEY=sk-or-v1-...
    GOOGLE_API_KEY=your-gemini-key

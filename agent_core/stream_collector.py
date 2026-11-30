@@ -5,6 +5,7 @@ import logging
 class ConsoleLogCollector(logging.Handler):
     def __init__(self, message_channel: asyncio.Queue, target_loop: asyncio.AbstractEventLoop):
         super().__init__()
+        self.setLevel(logging.INFO)
         self.message_channel = message_channel
         self.target_loop = target_loop
 
