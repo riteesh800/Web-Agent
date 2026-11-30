@@ -3,49 +3,90 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Web Agent - Autonomous Browser & AI Assistant</title>
+    <title>Web Agent — Autonomous Browser &amp; AI Orchestrator</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/static/styles/theme.css?v=8">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/static/styles/theme.css?v=9">
     <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
 </head>
 <body>
-    <div class="app-layout">
-        <header class="app-header">
-            <div class="brand-group">
-                <img id="appBrandingLogo" src="/media/brand_mark.png" alt="Logo" class="brand-img" onerror="this.style.display='none'; document.getElementById('backupVisualEmblem').style.display='inline-block';">
-                <span id="backupVisualEmblem" class="brand-emoji" style="display:none;">🌐</span>
-                <div class="brand-info">
-                    <h1>Web Agent</h1>
-                    <p>Autonomous Edge Browser Navigation & Multi-Engine AI</p>
+    <div class="app-shell">
+        <!-- Enterprise Top Navigation Bar -->
+        <header class="topbar">
+            <div class="topbar-inner">
+                <div class="topbar-left">
+                    <div class="brand-group">
+                        <div class="brand-mark-wrap">
+                            <img id="appBrandingLogo" src="/media/brand_mark.png" alt="Web Agent" class="brand-img" onerror="this.style.display='none'; document.getElementById('backupVisualEmblem').style.display='inline-flex';">
+                            <span id="backupVisualEmblem" class="brand-fallback-icon" style="display:none;" aria-hidden="true">
+                                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></svg>
+                            </span>
+                        </div>
+                        <div class="brand-info">
+                            <div class="brand-title-row">
+                                <h1>Web Agent</h1>
+                                <span class="brand-badge">Orchestrator</span>
+                            </div>
+                            <p>Autonomous Edge Automation &amp; Multi-Engine AI</p>
+                        </div>
+                    </div>
+
+                    <div class="topbar-divider" aria-hidden="true"></div>
+
+                    <nav class="mode-navigation" aria-label="Workspace Switcher">
+                        <button type="button" class="nav-button active" id="tabBrowserController" onclick="switchApplicationView('browser')">
+                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/><path d="M8 4v5"/></svg>
+                            <span>Browser Agent</span>
+                            <span class="nav-badge badge-edge">Edge</span>
+                        </button>
+                        <button type="button" class="nav-button" id="tabChatController" onclick="switchApplicationView('chat')">
+                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+                            <span>AI Chatbot</span>
+                            <span class="nav-badge badge-ai">Assistant</span>
+                        </button>
+                    </nav>
                 </div>
-            </div>
-            <div class="status-pills">
-                <button type="button" id="openApiModalBtn" class="pill pill-api" onclick="toggleApiModal()" title="Configure API Provider and Keys">
-                    <span>🔑</span> API ▾
-                </button>
-                <div class="pill pill-edge">
-                    <span>✔</span> Microsoft Edge
-                </div>
-                <div class="pill pill-multi" id="engineChainPill" title="Automatic multi-engine failover chain">
-                    <span>⚡</span> Tri-Engine (Gemini ➔ Groq ➔ OpenRouter)
-                </div>
-                <div class="pill pill-model-active provider-standby" id="activeModelPill" title="Currently active AI model">
-                    <span>🤖</span> <span id="activeModelPillText">Model: Standby</span>
+
+                <div class="status-pills">
+                    <div class="pill pill-edge" title="Microsoft Edge browser integration">
+                        <span class="status-dot dot-sky"></span>
+                        <span>Microsoft Edge</span>
+                    </div>
+                    <div class="pill pill-multi" id="engineChainPill" title="Automatic multi-engine failover chain">
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+                        <span>Tri-Engine (Gemini ➔ Groq ➔ OpenRouter)</span>
+                    </div>
+                    <div class="pill pill-model-active provider-standby" id="activeModelPill" title="Currently active AI model">
+                        <span class="status-dot dot-pulse"></span>
+                        <span id="activeModelPillText">Model: Standby</span>
+                    </div>
+                    <button type="button" id="openApiModalBtn" class="pill pill-api" onclick="toggleApiModal()" title="Configure API Provider and Keys">
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21 2-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0 3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
+                        <span>API Keys</span>
+                        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+                    </button>
                 </div>
             </div>
         </header>
 
         <!-- Floating API Configuration Dialog -->
-        <div id="apiConfigModal" class="api-modal-container" style="display:none;">
+        <div id="apiConfigModal" class="api-modal-container" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="apiModalHeading">
             <div class="api-modal-backdrop" onclick="closeApiModal()"></div>
             <div class="api-modal-card">
                 <div class="api-modal-header">
-                    <div class="api-modal-title">
-                        <span>🔑</span>
-                        <span>API Configuration</span>
+                    <div class="api-modal-title" id="apiModalHeading">
+                        <span class="modal-icon-badge">
+                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21 2-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0 3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
+                        </span>
+                        <div>
+                            <span>API Provider Configuration</span>
+                            <span class="api-modal-subtitle">Credentials are stored locally in your environment vault</span>
+                        </div>
                     </div>
-                    <button type="button" class="api-modal-close" onclick="closeApiModal()" title="Close">✕</button>
+                    <button type="button" class="api-modal-close" onclick="closeApiModal()" title="Close" aria-label="Close modal">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+                    </button>
                 </div>
 
                 <div class="api-modal-body">
@@ -68,11 +109,16 @@
                     <div class="form-group">
                         <div class="form-label-row">
                             <label for="apiKeyInputField" class="form-label">API Key</label>
-                            <a id="providerPortalLink" href="https://openrouter.ai/keys" target="_blank" class="provider-portal-link">Get Key ↗</a>
+                            <a id="providerPortalLink" href="https://openrouter.ai/keys" target="_blank" rel="noopener noreferrer" class="provider-portal-link">
+                                <span>Get Key</span>
+                                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7"/><path d="M7 7h10v10"/></svg>
+                            </a>
                         </div>
                         <div class="input-with-toggle">
-                            <input type="password" id="apiKeyInputField" placeholder="Enter API Key (sk-or-v1-..., AQ...., gsk_...)" autocomplete="off">
-                            <button type="button" class="btn-mask-toggle" onclick="toggleKeyVisibility()" id="btnKeyVisibility" title="Show/Hide Key">👁️</button>
+                            <input type="password" id="apiKeyInputField" placeholder="Enter API Key (sk-or-v1-..., AIza..., gsk_...)" autocomplete="off">
+                            <button type="button" class="btn-mask-toggle" onclick="toggleKeyVisibility()" id="btnKeyVisibility" title="Show/Hide Key" aria-label="Toggle API key visibility">
+                                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+                            </button>
                         </div>
                     </div>
 
@@ -82,281 +128,335 @@
                     <!-- Two options below: Test API and Set API -->
                     <div class="api-actions-row">
                         <button type="button" id="btnTestApi" class="btn btn-test-api" onclick="testCurrentApi()">
-                            <span>🧪</span> Test API
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 2v6.5L18 14a4 4 0 0 1-3.4 6H9.4A4 4 0 0 1 6 14l3.5-5.5V2"/><path d="M8.5 2h7"/></svg>
+                            <span>Test API</span>
                         </button>
                         <button type="button" id="btnSetApi" class="btn btn-set-api" onclick="setCurrentApi()">
-                            <span>💾</span> Set API
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
+                            <span>Set API</span>
                         </button>
                     </div>
                 </div>
             </div>
         </div>
 
-        <div class="workspace-body">
-            <aside class="left-document-sidebar" id="documentSidebarPanel" aria-label="Document Upload Panel">
-                <div class="card doc-sidebar-card">
-                    <div class="doc-sidebar-header">
-                        <div class="doc-sidebar-title-group">
-                            <span class="doc-sidebar-icon">📄</span>
-                            <div>
-                                <h2 class="doc-sidebar-title">Document Details</h2>
-                                <p class="doc-sidebar-sub">Upload a <code>.txt</code> or <code>.md</code> file</p>
+        <!-- Main Enterprise Split Workspace -->
+        <div class="app-layout">
+            <div class="workspace-body">
+                <!-- Left Inspector Sidebar: Document Context -->
+                <aside class="left-document-sidebar" id="documentSidebarPanel" aria-label="Document Upload Panel">
+                    <div class="card doc-sidebar-card">
+                        <div class="doc-sidebar-header">
+                            <div class="doc-sidebar-title-group">
+                                <span class="doc-sidebar-icon">
+                                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+                                </span>
+                                <div>
+                                    <h2 class="doc-sidebar-title">Document Context</h2>
+                                    <p class="doc-sidebar-sub">Attach a <code>.txt</code> or <code>.md</code> profile</p>
+                                </div>
                             </div>
                         </div>
-                    </div>
 
-                    <div class="doc-toggle-row">
-                        <div class="doc-toggle-copy">
-                            <span class="doc-toggle-label">Use attached document to fill details</span>
-                            <span id="docToggleStateBadge" class="doc-state-badge state-off">OFF</span>
-                        </div>
-                        <label class="doc-switch" title="Turn ON to fill website questions from the attached .txt or .md file">
-                            <input type="checkbox" id="useAttachedDocToggle" onchange="onDocumentToggleChanged()">
-                            <span class="doc-switch-slider"></span>
-                        </label>
-                    </div>
-
-                    <div id="documentDropZone" class="doc-dropzone" onclick="triggerDocumentPicker()" tabindex="0" role="button" aria-label="Upload .txt or .md document">
-                        <input type="file" id="documentFileInput" accept=".txt,.md" style="display:none;" onchange="handleDocumentFileSelected(event)">
-                        <div class="doc-dropzone-icon">📁</div>
-                        <div class="doc-dropzone-text">Click or drop <strong>.txt</strong> / <strong>.md</strong> file</div>
-                        <div class="doc-dropzone-hint">Only .txt and .md files accepted</div>
-                    </div>
-
-                    <div id="documentUploadFeedback" class="doc-feedback-msg" style="display:none;"></div>
-
-                    <div id="attachedDocInfoBox" class="attached-doc-box" style="display:none;">
-                        <div class="attached-doc-header">
-                            <div class="attached-doc-meta-wrap">
-                                <span id="attachedDocFileName" class="attached-doc-name"></span>
-                                <span id="attachedDocMeta" class="attached-doc-meta"></span>
+                        <div class="doc-toggle-row">
+                            <div class="doc-toggle-copy">
+                                <span class="doc-toggle-label">Use attached document to fill details</span>
+                                <span id="docToggleStateBadge" class="doc-state-badge state-off">OFF</span>
                             </div>
-                            <button type="button" id="btnRemoveAttachedDoc" class="btn btn-danger-subtle doc-remove-btn" onclick="removeAttachedDocument()" title="Remove attached document">✕ Remove</button>
+                            <label class="doc-switch" title="Turn ON to fill website questions from the attached .txt or .md file">
+                                <input type="checkbox" id="useAttachedDocToggle" onchange="onDocumentToggleChanged()">
+                                <span class="doc-switch-slider"></span>
+                            </label>
                         </div>
-                        <pre id="attachedDocPreview" class="doc-preview-box"></pre>
-                    </div>
 
-                    <p id="documentModeStatusHint" class="doc-mode-hint">
-                        Toggle is OFF — agent will not read any document and will fill based on your message.
-                    </p>
-                </div>
-            </aside>
-
-            <div class="workspace-main-column">
-                <nav class="mode-navigation">
-                    <button class="nav-button active" id="tabBrowserController" onclick="switchApplicationView('browser')">
-                        <span>🌐 Browser Agent</span>
-                        <span class="nav-badge badge-edge">Edge Automation</span>
-                    </button>
-                    <button class="nav-button" id="tabChatController" onclick="switchApplicationView('chat')">
-                        <span>💬 AI Chatbot</span>
-                        <span class="nav-badge badge-ai">Conversational AI</span>
-                    </button>
-                </nav>
-
-                <main id="viewBrowserSection" class="view-panel">
-            <div class="card">
-                <label for="taskDirectiveInputBox" class="panel-label">
-                    <span>Enter Browsing & Research Directive</span>
-                    <span class="label-hint">What should Microsoft Edge do?</span>
-                </label>
-                <textarea id="taskDirectiveInputBox" placeholder="Example: Navigate to amazon.com, search for gaming laptops, and summarize the top 3 with pricing..."></textarea>
-
-                <!-- Recent Task History (Latest 10) -->
-                <div class="history-container" id="taskHistoryContainer" style="display:none;">
-                    <div class="history-header">
-                        <span class="history-title">🕒 Recent Tasks (Latest 10)</span>
-                        <span class="history-hint">Click task to reuse</span>
-                    </div>
-                    <div class="history-list" id="taskHistoryList">
-                        <!-- Loaded dynamically -->
-                    </div>
-                </div>
-
-                <div class="chip-row">
-                    <span class="chip-title">Quick Tasks:</span>
-                    <button class="chip" onclick="insertPresetTask('do web research and tell me top three latest AI news')">⚡ Top 3 AI News</button>
-                    <button class="chip" onclick="insertPresetTask('Go to amazon.com, search for smartphones, find the top 3 most expensive phones, and list their names and prices.')">🛒 Amazon Top 3 Phones</button>
-                    <button class="chip" onclick="insertPresetTask('Check current temperature and weather forecast for New York City')">🌤️ NYC Weather</button>
-                    <button class="chip" onclick="insertPresetTask('Go to wikipedia.org, search for Quantum Computing, and summarize its fundamental principles')">📚 Wikipedia Quantum Computing</button>
-                </div>
-
-                <div class="action-bar">
-                    <div class="action-options">
-                        <label class="toggle-option" title="Runs Microsoft Edge in the background without opening a visible window">
-                            <input type="checkbox" id="backgroundModeCheckbox">
-                            <span>Background Execution (Silent Mode)</span>
-                        </label>
-                        <label class="toggle-option toggle-option-accent" title="Runs inside your laptop's Microsoft Edge window so Gmail, Google, and other signed-in sites stay logged in">
-                            <input type="checkbox" id="useOpenBrowserCheckbox" checked onchange="onOpenBrowserModeChanged()">
-                            <span>Use Open Edge Browser (Gmail / Logged-In Sites)</span>
-                        </label>
-                    </div>
-                    <div class="btn-group">
-                        <button id="startExecutionButton" class="btn btn-action" onclick="triggerBrowserWorkflow()">
-                            <span>▶ Run Task</span>
-                        </button>
-                        <button id="stopExecutionButton" class="btn btn-stop" onclick="stopBrowserWorkflow()" disabled title="Stop the running task and browser agent immediately">
-                            <span>■ Stop</span>
-                        </button>
-                    </div>
-                </div>
-
-                <div id="openBrowserSetupNotice" class="open-browser-notice" style="display:none;">
-                    <div class="open-browser-notice-header">
-                        <span class="open-browser-notice-title">🔐 Laptop Microsoft Edge Mode (Logged-In Accounts &amp; Gmail)</span>
-                        <div class="open-browser-status-group">
-                            <span id="openBrowserStatusBadge" class="open-browser-status-badge status-pending">Checking Microsoft Edge...</span>
-                            <button type="button" id="btnCopyEdgeInspect" class="btn btn-edge-setup" onclick="copyEdgeInspectUrl()" style="display:none;">📋 Copy edge://inspect/#remote-debugging</button>
-                            <button type="button" class="btn btn-subtle" onclick="refreshOpenBrowserStatus()">↻ Check</button>
+                        <div id="documentDropZone" class="doc-dropzone" onclick="triggerDocumentPicker()" tabindex="0" role="button" aria-label="Upload .txt or .md document">
+                            <input type="file" id="documentFileInput" accept=".txt,.md" style="display:none;" onchange="handleDocumentFileSelected(event)">
+                            <div class="doc-dropzone-icon">
+                                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                            </div>
+                            <div class="doc-dropzone-text">Click or drop <strong>.txt</strong> / <strong>.md</strong> file</div>
+                            <div class="doc-dropzone-hint">Plaintext &amp; Markdown documents supported</div>
                         </div>
-                    </div>
-                    <p id="openBrowserInstructions" class="open-browser-notice-text">
-                        Uses your laptop's normal <strong>Microsoft Edge</strong> (with your already logged-in Gmail accounts).
-                        Because Edge prevents apps from opening internal <code>edge://</code> pages directly:
-                        click <strong>📋 Copy</strong>, open a new tab (<code>Ctrl+T</code>), paste <code>edge://inspect/#remote-debugging</code> in the address bar,
-                        tick <strong>Allow remote debugging for this browser instance</strong>, and click <strong>Allow</strong> when prompted.
-                    </p>
-                </div>
-            </div>
 
-            <!-- Human Verification / CAPTCHA Alert Card -->
-            <div class="card verification-card" id="humanVerificationCard" style="display:none;">
-                <div class="verification-badge">
-                    <span class="verification-icon">🛡️</span>
-                    <span>Human Verification Required</span>
-                </div>
-                <div class="verification-body">
-                    <div class="verification-info">
-                        <h3 class="verification-title">Security Check / CAPTCHA Detected</h3>
-                        <p class="verification-desc" id="verificationPromptMessage">
-                            A verification challenge was detected. Please switch to your open <strong>Microsoft Edge</strong> window, complete the verification, and click <strong>Done</strong> below to continue.
+                        <div id="documentUploadFeedback" class="doc-feedback-msg" style="display:none;"></div>
+
+                        <div id="attachedDocInfoBox" class="attached-doc-box" style="display:none;">
+                            <div class="attached-doc-header">
+                                <div class="attached-doc-meta-wrap">
+                                    <span id="attachedDocFileName" class="attached-doc-name"></span>
+                                    <span id="attachedDocMeta" class="attached-doc-meta"></span>
+                                </div>
+                                <button type="button" id="btnRemoveAttachedDoc" class="btn btn-danger-subtle doc-remove-btn" onclick="removeAttachedDocument()" title="Remove attached document">Remove</button>
+                            </div>
+                            <pre id="attachedDocPreview" class="doc-preview-box"></pre>
+                        </div>
+
+                        <p id="documentModeStatusHint" class="doc-mode-hint">
+                            Toggle is OFF — agent will not read any document and will fill based on your message.
                         </p>
                     </div>
-                    <div class="verification-actions">
-                        <button type="button" id="btnConfirmVerification" class="btn btn-verification-confirm" onclick="confirmVerificationDone()">
-                            <span>✔ Done (Continue Task)</span>
-                        </button>
-                    </div>
-                </div>
-            </div>
+                </aside>
 
-            <!-- Missing Document Information Warning Card -->
-            <div class="card missing-info-card" id="missingInfoWarningCard" style="display:none;">
-                <div class="missing-info-badge">
-                    <span>⚠️</span>
-                    <span>Missing Information Warning</span>
-                </div>
-                <div class="verification-body">
-                    <div class="verification-info">
-                        <h3 class="verification-title">Question Not Found in Attached Document</h3>
-                        <p class="missing-info-fields" id="missingInfoFieldsText" style="display:none;"></p>
-                        <p class="verification-desc" id="missingInfoPromptMessage">
-                            I don't know this information. Please enter it there in <strong>Microsoft Edge</strong> and press <strong>Continue</strong> — I will continue my work.
-                        </p>
-                    </div>
-                    <div class="verification-actions">
-                        <button type="button" id="btnContinueMissingInfo" class="btn btn-missing-info-continue" onclick="continueMissingInfo()">
-                            <span>▶ Continue</span>
-                        </button>
-                    </div>
-                </div>
-            </div>
+                <!-- Primary Workspace Column -->
+                <div class="workspace-main-column">
+                    <main id="viewBrowserSection" class="view-panel">
+                        <!-- Command Composer Card -->
+                        <section class="card composer-card">
+                            <div class="composer-header">
+                                <label for="taskDirectiveInputBox" class="panel-label">
+                                    <span class="panel-label-title">Browsing &amp; Research Directive</span>
+                                    <span class="label-hint">Describe what Microsoft Edge should navigate, extract, or automate</span>
+                                </label>
+                                <span class="shortcut-hint" title="Press Ctrl+Enter to execute">
+                                    <kbd>Ctrl</kbd> + <kbd>Enter</kbd> to run
+                                </span>
+                            </div>
 
-            <div class="card terminal-card" id="liveTerminalCard" style="display:none;">
-                <div class="terminal-bar">
-                    <div class="terminal-heading">
-                        <div class="indicator-pulse"></div>
-                        <span>Live Browser Agent Logs</span>
-                    </div>
-                    <div class="terminal-meta-actions">
-                        <span id="liveActiveModelBadge" class="model-live-badge provider-standby" title="Model currently executing browser steps">Model: Standby</span>
-                        <button class="btn btn-subtle" onclick="flushTerminalScreen()">Clear</button>
-                    </div>
-                </div>
-                <div class="terminal-body" id="logsDisplaySection"></div>
-            </div>
+                            <textarea id="taskDirectiveInputBox" placeholder="Example: Navigate to amazon.com, search for gaming laptops, and summarize the top 3 models with pricing..."></textarea>
 
-            <div class="card result-card" id="summaryDisplayCard" style="display:none;">
-                <div class="result-bar">
-                    <div class="result-heading" id="summaryStatusHeading">
-                        <span>✔</span> Task Completed
-                    </div>
-                    <div class="btn-group">
-                        <button class="btn btn-subtle" onclick="duplicateSummaryContent()">📋 Copy</button>
-                        <button class="btn btn-accent" id="askAiBridgeButton" onclick="routeFindingsToDialogue()">
-                            <span>💬 Ask AI Chatbot About This Result ➔</span>
-                        </button>
-                    </div>
-                </div>
-                <div class="result-body markdown-surface" id="summaryContentContainer"></div>
-            </div>
-        </main>
+                            <!-- Quick Presets -->
+                            <div class="chip-row">
+                                <span class="chip-title">Templates</span>
+                                <button type="button" class="chip" onclick="insertPresetTask('do web research and tell me top three latest AI news')">
+                                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+                                    <span>Top 3 AI News</span>
+                                </button>
+                                <button type="button" class="chip" onclick="insertPresetTask('Go to amazon.com, search for smartphones, find the top 3 most expensive phones, and list their names and prices.')">
+                                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/><path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"/></svg>
+                                    <span>Amazon Top 3 Phones</span>
+                                </button>
+                                <button type="button" class="chip" onclick="insertPresetTask('Check current temperature and weather forecast for New York City')">
+                                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></svg>
+                                    <span>NYC Weather</span>
+                                </button>
+                                <button type="button" class="chip" onclick="insertPresetTask('Go to wikipedia.org, search for Quantum Computing, and summarize its fundamental principles')">
+                                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>
+                                    <span>Wikipedia Quantum Computing</span>
+                                </button>
+                            </div>
 
-        <main id="viewChatSection" class="view-panel" style="display:none;">
-            <div class="card chat-card">
-                <div class="chat-bar">
-                    <div class="chat-heading">
-                        <span>💬 AI Research Assistant</span>
-                        <span class="chat-sub">Powered by OpenRouter with Gemini & Groq fallback</span>
-                    </div>
-                    <button class="btn btn-subtle" onclick="resetDialogueHistory()">Clear Chat</button>
-                </div>
+                            <!-- Execution Options & Controls -->
+                            <div class="action-bar">
+                                <div class="action-options">
+                                    <label class="toggle-option" title="Runs Microsoft Edge in the background without opening a visible window">
+                                        <input type="checkbox" id="backgroundModeCheckbox">
+                                        <span>Background Execution (Silent Mode)</span>
+                                    </label>
+                                    <label class="toggle-option toggle-option-accent" title="Runs inside your laptop's Microsoft Edge window so Gmail, Google, and other signed-in sites stay logged in">
+                                        <input type="checkbox" id="useOpenBrowserCheckbox" checked onchange="onOpenBrowserModeChanged()">
+                                        <span>Use Open Edge Browser (Logged-In Sites)</span>
+                                    </label>
+                                </div>
+                                <div class="btn-group">
+                                    <button type="button" id="stopExecutionButton" class="btn btn-stop" onclick="stopBrowserWorkflow()" disabled title="Stop the running task and browser agent immediately">
+                                        <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>
+                                        <span>Stop</span>
+                                    </button>
+                                    <button type="button" id="startExecutionButton" class="btn btn-action" onclick="triggerBrowserWorkflow()">
+                                        <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 3 20 12 6 21 6 3"/></svg>
+                                        <span>Run Task</span>
+                                    </button>
+                                </div>
+                            </div>
 
-                <div class="context-banner" id="researchMemoryBanner" style="display:none;">
-                    <div class="context-bar">
-                        <div class="context-title">
-                            <span>🌐</span>
-                            <span>Browser Research Context Active</span>
-                        </div>
-                        <div class="btn-group">
-                            <button class="btn btn-subtle" onclick="toggleMemoryPanel()" id="btnToggleMemory">▲ Collapse</button>
-                            <button class="btn btn-subtle" onclick="duplicateContextToClipboard()">📋 Copy</button>
-                            <button class="btn btn-danger-subtle" onclick="clearContextMemory()">✕ Remove</button>
-                        </div>
-                    </div>
-                    <div class="context-preview markdown-surface" id="findingsSnippetBody"></div>
-                    <div class="context-tip">
-                        <span>💡</span>
-                        <span>Assistant has this web research in memory. Ask any specific question without repeating details!</span>
-                    </div>
-                </div>
+                            <!-- Open Edge Connection Banner -->
+                            <div id="openBrowserSetupNotice" class="open-browser-notice" style="display:none;">
+                                <div class="open-browser-notice-header">
+                                    <span class="open-browser-notice-title">
+                                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+                                        <span>Laptop Microsoft Edge Session (Authenticated Accounts)</span>
+                                    </span>
+                                    <div class="open-browser-status-group">
+                                        <span id="openBrowserStatusBadge" class="open-browser-status-badge status-pending">Checking Microsoft Edge...</span>
+                                        <button type="button" id="btnCopyEdgeInspect" class="btn btn-edge-setup" onclick="copyEdgeInspectUrl()" style="display:none;">Copy edge://inspect/#remote-debugging</button>
+                                        <button type="button" class="btn btn-subtle" onclick="refreshOpenBrowserStatus()">
+                                            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
+                                            <span>Check</span>
+                                        </button>
+                                    </div>
+                                </div>
+                                <p id="openBrowserInstructions" class="open-browser-notice-text">
+                                    Connects to your active <strong>Microsoft Edge</strong> profile (preserving logged-in Gmail and workspace sessions).
+                                    Because Edge blocks direct navigation to internal <code>edge://</code> URLs:
+                                    click <strong>Copy</strong>, open a new tab (<code>Ctrl+T</code>), paste <code>edge://inspect/#remote-debugging</code> in the address bar,
+                                    enable <strong>Allow remote debugging for this browser instance</strong>, and confirm <strong>Allow</strong>.
+                                </p>
+                            </div>
+                        </section>
 
-                <div class="dialogue-thread" id="chatThreadDisplay">
-                    <div class="message-row row-ai">
-                        <div class="avatar avatar-ai">✨</div>
-                        <div class="bubble bubble-ai">
-                            <strong>Hello! I am your AI Assistant.</strong><br>
-                            You can ask me anything — analyze browsing research, explain concepts, write code, or draft summaries!
-                        </div>
-                    </div>
-                </div>
+                        <!-- Recent Task History (Latest 10) -->
+                        <section class="history-container" id="taskHistoryContainer" style="display:none;">
+                            <div class="history-header">
+                                <div class="history-title-wrap">
+                                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+                                    <span class="history-title">Recent Executions</span>
+                                </div>
+                                <span class="history-hint">Click any task to load into composer</span>
+                            </div>
+                            <div class="history-list" id="taskHistoryList">
+                                <!-- Loaded dynamically -->
+                            </div>
+                        </section>
 
-                <div class="thinking-spinner" id="thinkingIndicatorBox" style="display:none;">
-                    <div class="spinner"></div>
-                    <span>AI is reasoning...</span>
-                </div>
+                        <!-- Human Verification / CAPTCHA Alert Card -->
+                        <section class="card verification-card" id="humanVerificationCard" style="display:none;">
+                            <div class="verification-badge">
+                                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                                <span>Human Verification Required</span>
+                            </div>
+                            <div class="verification-body">
+                                <div class="verification-info">
+                                    <h3 class="verification-title">Security Check / CAPTCHA Detected</h3>
+                                    <p class="verification-desc" id="verificationPromptMessage">
+                                        A verification challenge was detected. Please switch to your open <strong>Microsoft Edge</strong> window, complete the verification, and click <strong>Done</strong> below to continue.
+                                    </p>
+                                </div>
+                                <div class="verification-actions">
+                                    <button type="button" id="btnConfirmVerification" class="btn btn-verification-confirm" onclick="confirmVerificationDone()">
+                                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+                                        <span>Done (Continue Task)</span>
+                                    </button>
+                                </div>
+                            </div>
+                        </section>
 
-                <div class="chip-row" id="chatQuickPrompts">
-                    <span class="chip-title">Try Asking:</span>
-                    <button class="chip" onclick="dispatchPresetChatQuestion('Explain Quantum Computing in simple terms with real-world analogies.')">⚛️ Explain Quantum Computing</button>
-                    <button class="chip" onclick="dispatchPresetChatQuestion('Write a clean Python script using asyncio and aiohttp to fetch a web page.')">🐍 Python Asyncio Example</button>
-                    <button class="chip" onclick="dispatchPresetChatQuestion('What are the top 3 high-impact AI technology trends in 2026?')">📈 2026 AI Trends</button>
-                    <button class="chip" onclick="dispatchPresetChatQuestion('Give me 5 creative ideas for an engineering college AI project.')">💡 Project Ideas</button>
-                </div>
+                        <!-- Missing Document Information Warning Card -->
+                        <section class="card missing-info-card" id="missingInfoWarningCard" style="display:none;">
+                            <div class="missing-info-badge">
+                                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+                                <span>Missing Information</span>
+                            </div>
+                            <div class="verification-body">
+                                <div class="verification-info">
+                                    <h3 class="verification-title">Field Not Found in Attached Document</h3>
+                                    <p class="missing-info-fields" id="missingInfoFieldsText" style="display:none;"></p>
+                                    <p class="verification-desc" id="missingInfoPromptMessage">
+                                        I don't know this information. Please enter it there in <strong>Microsoft Edge</strong> and press <strong>Continue</strong> — I will continue my work.
+                                    </p>
+                                </div>
+                                <div class="verification-actions">
+                                    <button type="button" id="btnContinueMissingInfo" class="btn btn-missing-info-continue" onclick="continueMissingInfo()">
+                                        <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 3 20 12 6 21 6 3"/></svg>
+                                        <span>Continue</span>
+                                    </button>
+                                </div>
+                            </div>
+                        </section>
 
-                <div class="dialogue-input-row">
-                    <textarea id="chatQueryInputBox" placeholder="Ask AI anything... (Press Enter to send, Shift+Enter for newline)"></textarea>
-                    <button id="dispatchQueryButton" class="btn btn-send" onclick="sendUserQuery()">
-                        <span>Send ✨</span>
-                    </button>
+                        <!-- Live Execution Terminal -->
+                        <section class="card terminal-card" id="liveTerminalCard" style="display:none;">
+                            <div class="terminal-bar">
+                                <div class="terminal-heading">
+                                    <div class="indicator-pulse"></div>
+                                    <span>Execution Stream</span>
+                                </div>
+                                <div class="terminal-meta-actions">
+                                    <span id="liveActiveModelBadge" class="model-live-badge provider-standby" title="Model currently executing browser steps">Model: Standby</span>
+                                    <button type="button" class="btn btn-subtle" onclick="flushTerminalScreen()">Clear</button>
+                                </div>
+                            </div>
+                            <div class="terminal-body" id="logsDisplaySection"></div>
+                        </section>
+
+                        <!-- Task Result Deliverable Card -->
+                        <section class="card result-card" id="summaryDisplayCard" style="display:none;">
+                            <div class="result-bar">
+                                <div class="result-heading" id="summaryStatusHeading">
+                                    <span>Task Completed</span>
+                                </div>
+                                <div class="btn-group">
+                                    <button type="button" class="btn btn-subtle" id="btnCopySummary" onclick="duplicateSummaryContent()">
+                                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                                        <span>Copy</span>
+                                    </button>
+                                    <button type="button" class="btn btn-accent" id="askAiBridgeButton" onclick="routeFindingsToDialogue()">
+                                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+                                        <span>Ask AI Chatbot About This Result</span>
+                                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
+                                    </button>
+                                </div>
+                            </div>
+                            <div class="result-body markdown-surface" id="summaryContentContainer"></div>
+                        </section>
+                    </main>
+
+                    <!-- AI Chatbot Workspace -->
+                    <main id="viewChatSection" class="view-panel" style="display:none;">
+                        <section class="card chat-card">
+                            <div class="chat-bar">
+                                <div class="chat-heading">
+                                    <div class="chat-heading-title">
+                                        <span class="chat-title-icon">
+                                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.912 5.813a2 2 0 0 0 1.275 1.275L21 12l-5.813 1.912a2 2 0 0 0-1.275 1.275L12 21l-1.912-5.813a2 2 0 0 0-1.275-1.275L3 12l5.813-1.912a2 2 0 0 0 1.275-1.275L12 3z"/></svg>
+                                        </span>
+                                        <span>AI Research Assistant</span>
+                                    </div>
+                                    <span class="chat-sub">Multi-engine routing across Gemini, Groq &amp; OpenRouter</span>
+                                </div>
+                                <button type="button" class="btn btn-subtle" onclick="resetDialogueHistory()">Clear Chat</button>
+                            </div>
+
+                            <div class="context-banner" id="researchMemoryBanner" style="display:none;">
+                                <div class="context-bar">
+                                    <div class="context-title">
+                                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+                                        <span>Browser Research Context Attached</span>
+                                    </div>
+                                    <div class="btn-group">
+                                        <button type="button" class="btn btn-subtle" onclick="toggleMemoryPanel()" id="btnToggleMemory">Collapse</button>
+                                        <button type="button" class="btn btn-subtle" onclick="duplicateContextToClipboard()">Copy</button>
+                                        <button type="button" class="btn btn-danger-subtle" onclick="clearContextMemory()">Remove</button>
+                                    </div>
+                                </div>
+                                <div class="context-preview markdown-surface" id="findingsSnippetBody"></div>
+                                <div class="context-tip">
+                                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
+                                    <span>Web research output is loaded into conversation memory. Ask follow-up questions directly.</span>
+                                </div>
+                            </div>
+
+                            <div class="dialogue-thread" id="chatThreadDisplay">
+                                <div class="message-row row-ai">
+                                    <div class="avatar avatar-ai" aria-hidden="true">
+                                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.912 5.813a2 2 0 0 0 1.275 1.275L21 12l-5.813 1.912a2 2 0 0 0-1.275 1.275L12 21l-1.912-5.813a2 2 0 0 0-1.275-1.275L3 12l5.813-1.912a2 2 0 0 0 1.275-1.275L12 3z"/></svg>
+                                    </div>
+                                    <div class="bubble bubble-ai markdown-surface">
+                                        <strong>Ready to assist.</strong><br>
+                                        Ask me to analyze browser findings, synthesize research, explain technical concepts, or write production code.
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div class="thinking-spinner" id="thinkingIndicatorBox" style="display:none;">
+                                <div class="spinner"></div>
+                                <span>Synthesizing response...</span>
+                            </div>
+
+                            <div class="chat-composer-wrap">
+                                <div class="chip-row" id="chatQuickPrompts">
+                                    <span class="chip-title">Suggestions</span>
+                                    <button type="button" class="chip" onclick="dispatchPresetChatQuestion('Explain Quantum Computing in simple terms with real-world analogies.')">Explain Quantum Computing</button>
+                                    <button type="button" class="chip" onclick="dispatchPresetChatQuestion('Write a clean Python script using asyncio and aiohttp to fetch a web page.')">Python Asyncio Example</button>
+                                    <button type="button" class="chip" onclick="dispatchPresetChatQuestion('What are the top 3 high-impact AI technology trends in 2026?')">2026 AI Trends</button>
+                                    <button type="button" class="chip" onclick="dispatchPresetChatQuestion('Give me 5 creative ideas for an engineering college AI project.')">Engineering AI Ideas</button>
+                                </div>
+
+                                <div class="dialogue-input-row">
+                                    <textarea id="chatQueryInputBox" placeholder="Ask AI anything... (Enter to send, Shift+Enter for newline)"></textarea>
+                                    <button type="button" id="dispatchQueryButton" class="btn btn-send" onclick="sendUserQuery()">
+                                        <span>Send</span>
+                                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+                                    </button>
+                                </div>
+                            </div>
+                        </section>
+                    </main>
                 </div>
-            </div>
-        </main>
             </div>
         </div>
     </div>
 
-    <script src="/static/scripts/orchestrator_ui.js?v=8"></script>
+    <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+    <script src="/static/scripts/orchestrator_ui.js?v=9"></script>
 </body>
 </html>

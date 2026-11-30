@@ -15,6 +15,30 @@ let attachedDocumentState = {
     useDocument: false,
 };
 
+const SVG_ICONS = {
+    bolt: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>',
+    play: '<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 3 20 12 6 21 6 3"/></svg>',
+    stop: '<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>',
+    check: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>',
+    eye: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>',
+    eyeOff: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" y1="2" x2="22" y2="22"/></svg>',
+    aiAvatar: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.912 5.813a2 2 0 0 0 1.275 1.275L21 12l-5.813 1.912a2 2 0 0 0-1.275 1.275L12 21l-1.912-5.813a2 2 0 0 0-1.275-1.275L3 12l5.813-1.912a2 2 0 0 0 1.275-1.275L12 3z"/></svg>',
+    userAvatar: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>',
+};
+
+function showUiToast(message, variant = 'success') {
+    if (typeof document === 'undefined' || !document.getElementById) return;
+    const container = document.getElementById('toastContainer');
+    if (!container) return;
+    const toast = document.createElement('div');
+    toast.className = `toast-item toast-${variant}`;
+    toast.textContent = message;
+    container.appendChild(toast);
+    setTimeout(() => {
+        if (toast.parentNode) toast.parentNode.removeChild(toast);
+    }, 3000);
+}
+
 function hideTaskHistory() {
     const container = document.getElementById('taskHistoryContainer');
     if (container) {
@@ -59,7 +83,7 @@ function renderTaskHistory(historyItems) {
 
         const badge = document.createElement('span');
         badge.className = `history-status-badge ${item.succeeded ? 'status-succeeded' : 'status-failed'}`;
-        badge.textContent = item.succeeded ? '✔ Succeeded' : '✕ Failed';
+        badge.textContent = item.succeeded ? 'Succeeded' : 'Failed';
 
         const taskSpan = document.createElement('span');
         taskSpan.className = 'history-task-text';
@@ -140,7 +164,7 @@ function syncStandbyModelIndicator() {
     const chainPill = document.getElementById('engineChainPill');
     if (chainPill) {
         const label = configured.length > 0 ? configured.join(' ➔ ') : 'No Engine Configured';
-        chainPill.innerHTML = `<span>⚡</span> Tri-Engine (${escapeHtml(label)})`;
+        chainPill.innerHTML = `${SVG_ICONS.bolt}<span>Tri-Engine (${escapeHtml(label)})</span>`;
     }
 
     const activePill = document.getElementById('activeModelPill');
@@ -207,7 +231,7 @@ function syncCurrentProviderDisplay() {
     if (statusTag) {
         if (savedKey) {
             statusTag.className = 'env-tag-badge badge-set';
-            statusTag.textContent = '✔ Set in .env';
+            statusTag.textContent = 'Set in .env';
         } else {
             statusTag.className = 'env-tag-badge badge-empty';
             statusTag.textContent = 'Not in .env';
@@ -253,10 +277,10 @@ function toggleKeyVisibility() {
 
     if (input.type === 'password') {
         input.type = 'text';
-        if (toggleBtn) toggleBtn.textContent = '🔒';
+        if (toggleBtn) toggleBtn.innerHTML = SVG_ICONS.eyeOff;
     } else {
         input.type = 'password';
-        if (toggleBtn) toggleBtn.textContent = '👁️';
+        if (toggleBtn) toggleBtn.innerHTML = SVG_ICONS.eye;
     }
 }
 
@@ -281,7 +305,7 @@ async function testCurrentApi() {
 
     testBtn.disabled = true;
     const originalText = testBtn.innerHTML;
-    testBtn.innerHTML = '<span>⏳</span> Testing...';
+    testBtn.innerHTML = '<span>Testing...</span>';
     feedbackBox.style.display = 'none';
 
     try {
@@ -296,7 +320,7 @@ async function testCurrentApi() {
         // "if is get correct response show in small gren text api tex success else show the real error in the frontend above the test api button below the api key enter box."
         if (result.success) {
             feedbackBox.className = 'api-feedback-msg api-feedback-success';
-            feedbackBox.textContent = '✔ api test success';
+            feedbackBox.textContent = 'api test success';
             feedbackBox.style.display = 'block';
         } else {
             feedbackBox.className = 'api-feedback-msg api-feedback-error';
@@ -334,7 +358,7 @@ async function setCurrentApi() {
 
     setBtn.disabled = true;
     const originalText = setBtn.innerHTML;
-    setBtn.innerHTML = '<span>⏳</span> Saving...';
+    setBtn.innerHTML = '<span>Saving...</span>';
 
     try {
         const response = await fetch('/api/save-key', {
@@ -351,7 +375,7 @@ async function setCurrentApi() {
             syncStandbyModelIndicator();
 
             feedbackBox.className = 'api-feedback-msg api-feedback-success';
-            feedbackBox.textContent = `✔ ${result.message || 'API key saved to .env and activated'}`;
+            feedbackBox.textContent = `${result.message || 'API key saved to .env and activated'}`;
             feedbackBox.style.display = 'block';
         } else {
             feedbackBox.className = 'api-feedback-msg api-feedback-error';
@@ -473,7 +497,7 @@ async function refreshOpenBrowserStatus() {
             if (instructions) instructions.style.display = 'block';
         } else if (status.ready) {
             badge.className = 'open-browser-status-badge status-ready';
-            badge.textContent = `✔ Ready: ${(status.browsers || ['Microsoft Edge']).join(', ')}`;
+            badge.textContent = `Ready: ${(status.browsers || ['Microsoft Edge']).join(', ')}`;
             if (copyBtn) copyBtn.style.display = 'none';
             if (instructions) instructions.style.display = 'none';
         } else {
@@ -519,9 +543,9 @@ async function copyEdgeInspectUrl() {
     }
 
     if (copyBtn) {
-        copyBtn.textContent = copied ? '✔ Copied! Paste in a new Edge tab' : 'edge://inspect/#remote-debugging';
+        copyBtn.textContent = copied ? 'Copied! Paste in a new Edge tab' : 'edge://inspect/#remote-debugging';
         setTimeout(() => {
-            copyBtn.textContent = '📋 Copy edge://inspect/#remote-debugging';
+            copyBtn.textContent = 'Copy edge://inspect/#remote-debugging';
         }, 3500);
     }
     if (badge) {
@@ -620,7 +644,7 @@ function renderAttachedDocumentPanel() {
             hintEl.textContent = 'Toggle is ON — agent will read this file to fill website details and warn you if anything is missing.';
         } else if (isOn && !hasDoc) {
             hintEl.className = 'doc-mode-hint hint-warn';
-            hintEl.textContent = '⚠️ Toggle is ON, but no .txt or .md file is attached yet.';
+            hintEl.textContent = 'Toggle is ON, but no .txt or .md file is attached yet.';
         } else {
             hintEl.className = 'doc-mode-hint';
             hintEl.textContent = 'Toggle is OFF — agent will not read any document and will fill based on your message.';
@@ -717,7 +741,7 @@ async function uploadDocumentFile(file) {
             return false;
         }
         applyDocumentStatusFromServer(packet);
-        showDocumentUploadFeedback(`✔ Attached "${packet.filename}"`, false);
+        showDocumentUploadFeedback(`Attached "${packet.filename}"`, false);
         return true;
     } catch (networkErr) {
         showDocumentUploadFeedback(`Upload error: ${networkErr.message}`, true);
@@ -787,7 +811,7 @@ function triggerBrowserWorkflow() {
     const directiveField = document.getElementById('taskDirectiveInputBox');
     const directiveQuery = directiveField.value.trim();
     if (!directiveQuery) {
-        alert('Please specify a browsing task before starting.');
+        showUiToast('Please specify a browsing task before starting.', 'warn');
         directiveField.focus();
         return;
     }
@@ -796,7 +820,7 @@ function triggerBrowserWorkflow() {
     const useDocument = Boolean(useDocToggle ? useDocToggle.checked : attachedDocumentState.useDocument);
     if (useDocument && !attachedDocumentState.hasDocument) {
         showDocumentUploadFeedback('Please upload a .txt or .md file first, or turn OFF the toggle.', true);
-        alert('Please upload a .txt or .md document first, or turn OFF "Use attached document to fill details".');
+        showUiToast('Upload a .txt or .md document first, or turn OFF the document toggle.', 'warn');
         return;
     }
 
@@ -832,10 +856,10 @@ function triggerBrowserWorkflow() {
     });
 
     triggerTaskButton.disabled = true;
-    triggerTaskButton.innerHTML = '<span>⏳ Running...</span>';
+    triggerTaskButton.innerHTML = '<span>Running...</span>';
     if (stopTaskButton) {
         stopTaskButton.disabled = false;
-        stopTaskButton.innerHTML = '<span>■ Stop</span>';
+        stopTaskButton.innerHTML = `${SVG_ICONS.stop}<span>Stop</span>`;
     }
 
     appendLogItem(`Starting task: "${directiveQuery}"`, 'entry-status');
@@ -862,10 +886,10 @@ function triggerBrowserWorkflow() {
             activeLiveStreamConnection = null;
         }
         triggerTaskButton.disabled = false;
-        triggerTaskButton.innerHTML = '<span>▶ Run Task</span>';
+        triggerTaskButton.innerHTML = `${SVG_ICONS.play}<span>Run Task</span>`;
         if (stopTaskButton) {
             stopTaskButton.disabled = true;
-            stopTaskButton.innerHTML = '<span>■ Stop</span>';
+            stopTaskButton.innerHTML = `${SVG_ICONS.stop}<span>Stop</span>`;
         }
         refreshHistoryAfterOutcome();
     };
@@ -912,15 +936,15 @@ function triggerBrowserWorkflow() {
                 }
                 if (confirmBtn) {
                     confirmBtn.disabled = false;
-                    confirmBtn.innerHTML = '<span>✔ Done (Continue Task)</span>';
+                    confirmBtn.innerHTML = `${SVG_ICONS.check}<span>Done (Continue Task)</span>`;
                 }
-                appendLogItem(`🛡️ [Verification Required] ${receivedPacket.reason || 'Human verification required in Edge browser.'}`, 'entry-warn');
+                appendLogItem(`[Verification Required] ${receivedPacket.reason || 'Human verification required in Edge browser.'}`, 'entry-warn');
             } else if (receivedPacket.type === 'verification_completed') {
                 const card = document.getElementById('humanVerificationCard');
                 if (card) {
                     card.style.display = 'none';
                 }
-                appendLogItem(receivedPacket.text || '✔ Verification confirmed. Resuming browser agent...', 'entry-status');
+                appendLogItem(receivedPacket.text || 'Verification confirmed. Resuming browser agent...', 'entry-status');
             } else if (receivedPacket.type === 'missing_info_required') {
                 const card = document.getElementById('missingInfoWarningCard');
                 const fieldsEl = document.getElementById('missingInfoFieldsText');
@@ -944,7 +968,7 @@ function triggerBrowserWorkflow() {
                 }
                 if (continueBtn) {
                     continueBtn.disabled = false;
-                    continueBtn.innerHTML = '<span>▶ Continue</span>';
+                    continueBtn.innerHTML = `${SVG_ICONS.play}<span>Continue</span>`;
                 }
                 if (card) {
                     card.style.display = 'block';
@@ -952,12 +976,12 @@ function triggerBrowserWorkflow() {
                 }
                 const fieldPrefix = missingFields ? `[${missingFields}] ` : '';
                 appendLogItem(
-                    `⚠️ [Missing Info] ${fieldPrefix}I don't know this information. Please enter it there and press Continue — I will continue my work.`,
+                    `[Missing Info] ${fieldPrefix}I don't know this information. Please enter it there and press Continue — I will continue my work.`,
                     'entry-warn'
                 );
             } else if (receivedPacket.type === 'missing_info_completed') {
                 hideMissingInfoWarningCard();
-                appendLogItem(receivedPacket.text || '▶ Continue clicked — resuming browser agent...', 'entry-status');
+                appendLogItem(receivedPacket.text || 'Continue clicked — resuming browser agent...', 'entry-status');
             } else if (receivedPacket.type === 'result') {
                 const card = document.getElementById('humanVerificationCard');
                 if (card) card.style.display = 'none';
@@ -967,10 +991,10 @@ function triggerBrowserWorkflow() {
                 summaryContentContainer.innerHTML = marked.parse(receivedPacket.text);
                 const statusHeadingElement = document.getElementById('summaryStatusHeading');
                 if (receivedPacket.success) {
-                    statusHeadingElement.innerHTML = '<span>✔</span> Task Completed Successfully';
+                    statusHeadingElement.innerHTML = `${SVG_ICONS.check}<span>Task Completed Successfully</span>`;
                     statusHeadingElement.style.color = '#38bdf8';
                 } else {
-                    statusHeadingElement.innerHTML = '<span>⚠️</span> Task Finished with Notice';
+                    statusHeadingElement.innerHTML = '<span>Task Finished with Notice</span>';
                     statusHeadingElement.style.color = '#fbbf24';
                 }
                 refreshHistoryAfterOutcome();
@@ -978,7 +1002,7 @@ function triggerBrowserWorkflow() {
                 const card = document.getElementById('humanVerificationCard');
                 if (card) card.style.display = 'none';
                 hideMissingInfoWarningCard();
-                appendLogItem(`🛑 ${receivedPacket.text || 'Task and browser agent stopped by user.'}`, 'entry-err');
+                appendLogItem(`${receivedPacket.text || 'Task and browser agent stopped by user.'}`, 'entry-err');
                 refreshHistoryAfterOutcome();
             } else if (receivedPacket.type === 'error' || receivedPacket.type === 'api_limit') {
                 const card = document.getElementById('humanVerificationCard');
@@ -1016,10 +1040,10 @@ async function stopBrowserWorkflow() {
     hideMissingInfoWarningCard();
     if (stopTaskButton) {
         stopTaskButton.disabled = true;
-        stopTaskButton.innerHTML = '<span>⏳ Stopping...</span>';
+        stopTaskButton.innerHTML = '<span>Stopping...</span>';
     }
 
-    appendLogItem('🛑 Stop requested — halting program and browser agent...', 'entry-warn');
+    appendLogItem('Stop requested — halting program and browser agent...', 'entry-warn');
 
     if (activeLiveStreamConnection) {
         const streamToClose = activeLiveStreamConnection;
@@ -1037,22 +1061,22 @@ async function stopBrowserWorkflow() {
         });
         const packet = await res.json().catch(() => ({}));
         if (res.ok && packet.success) {
-            appendLogItem(`🛑 ${packet.message || 'Task and browser agent stopped.'}`, 'entry-err');
+            appendLogItem(`${packet.message || 'Task and browser agent stopped.'}`, 'entry-err');
         } else {
-            appendLogItem(`🛑 ${packet.message || 'Task execution stopped.'}`, 'entry-warn');
+            appendLogItem(`${packet.message || 'Task execution stopped.'}`, 'entry-warn');
         }
     } catch (networkFault) {
-        appendLogItem(`⚠️ Stop request notice: ${networkFault.message}`, 'entry-warn');
+        appendLogItem(`Stop request notice: ${networkFault.message}`, 'entry-warn');
     } finally {
         isStoppingTask = false;
         isTaskRunning = false;
         if (triggerTaskButton) {
             triggerTaskButton.disabled = false;
-            triggerTaskButton.innerHTML = '<span>▶ Run Task</span>';
+            triggerTaskButton.innerHTML = `${SVG_ICONS.play}<span>Run Task</span>`;
         }
         if (stopTaskButton) {
             stopTaskButton.disabled = true;
-            stopTaskButton.innerHTML = '<span>■ Stop</span>';
+            stopTaskButton.innerHTML = `${SVG_ICONS.stop}<span>Stop</span>`;
         }
         fetchTaskHistory();
     }
@@ -1069,7 +1093,7 @@ async function confirmVerificationDone() {
     const confirmBtn = document.getElementById('btnConfirmVerification');
     if (confirmBtn) {
         confirmBtn.disabled = true;
-        confirmBtn.innerHTML = '<span>⏳ Resuming Agent...</span>';
+        confirmBtn.innerHTML = '<span>Resuming Agent...</span>';
     }
 
     try {
@@ -1080,7 +1104,7 @@ async function confirmVerificationDone() {
         });
         const packet = await res.json();
         if (res.ok && packet.success) {
-            appendLogItem(`✔ ${packet.message || 'Verification confirmation sent to browser agent.'}`, 'entry-status');
+            appendLogItem(`${packet.message || 'Verification confirmation sent to browser agent.'}`, 'entry-status');
             const card = document.getElementById('humanVerificationCard');
             if (card) card.style.display = 'none';
         } else {
@@ -1092,7 +1116,7 @@ async function confirmVerificationDone() {
         appendLogItem(`Failed to notify agent: ${networkFault.message}`, 'entry-err');
         if (confirmBtn) {
             confirmBtn.disabled = false;
-            confirmBtn.innerHTML = '<span>✔ Done (Continue Task)</span>';
+            confirmBtn.innerHTML = `${SVG_ICONS.check}<span>Done (Continue Task)</span>`;
         }
     }
 }
@@ -1101,7 +1125,7 @@ async function continueMissingInfo() {
     const continueBtn = document.getElementById('btnContinueMissingInfo');
     if (continueBtn) {
         continueBtn.disabled = true;
-        continueBtn.innerHTML = '<span>⏳ Continuing...</span>';
+        continueBtn.innerHTML = '<span>Continuing...</span>';
     }
 
     try {
@@ -1112,7 +1136,7 @@ async function continueMissingInfo() {
         });
         const packet = await res.json();
         if (res.ok && packet.success) {
-            appendLogItem(`▶ ${packet.message || 'Continue confirmed. Resuming browser agent...'}`, 'entry-status');
+            appendLogItem(`${packet.message || 'Continue confirmed. Resuming browser agent...'}`, 'entry-status');
             hideMissingInfoWarningCard();
         } else {
             appendLogItem(`Notice: ${packet.message || 'Agent not currently waiting for missing info.'}`, 'entry-warn');
@@ -1122,7 +1146,7 @@ async function continueMissingInfo() {
         appendLogItem(`Failed to resume agent: ${networkFault.message}`, 'entry-err');
         if (continueBtn) {
             continueBtn.disabled = false;
-            continueBtn.innerHTML = '<span>▶ Continue</span>';
+            continueBtn.innerHTML = `${SVG_ICONS.play}<span>Continue</span>`;
         }
     }
 }
@@ -1130,7 +1154,7 @@ async function continueMissingInfo() {
 function duplicateSummaryContent() {
     if (retainedResearchOutput) {
         navigator.clipboard.writeText(retainedResearchOutput).then(() => {
-            alert('Summary copied to clipboard!');
+            showUiToast('Result summary copied to clipboard.', 'success');
         });
     }
 }
@@ -1152,17 +1176,17 @@ function toggleMemoryPanel() {
     const actionElement = document.getElementById('btnToggleMemory');
     if (findingsContainer.style.display === 'none') {
         findingsContainer.style.display = 'block';
-        actionElement.textContent = '▲ Collapse';
+        actionElement.textContent = 'Collapse';
     } else {
         findingsContainer.style.display = 'none';
-        actionElement.textContent = '▼ Expand';
+        actionElement.textContent = 'Expand';
     }
 }
 
 function duplicateContextToClipboard() {
     if (retainedResearchOutput) {
         navigator.clipboard.writeText(retainedResearchOutput).then(() => {
-            alert('Context findings copied!');
+            showUiToast('Research context copied to clipboard.', 'success');
         });
     }
 }
@@ -1170,7 +1194,7 @@ function duplicateContextToClipboard() {
 function clearContextMemory() {
     retainedResearchOutput = '';
     document.getElementById('researchMemoryBanner').style.display = 'none';
-    document.getElementById('chatQueryInputBox').placeholder = 'Ask AI anything...';
+    document.getElementById('chatQueryInputBox').placeholder = 'Ask AI anything... (Enter to send, Shift+Enter for newline)';
 }
 
 function resetDialogueHistory() {
@@ -1178,8 +1202,8 @@ function resetDialogueHistory() {
     const threadDisplay = document.getElementById('chatThreadDisplay');
     threadDisplay.innerHTML = `
         <div class="message-row row-ai">
-            <div class="avatar avatar-ai">✨</div>
-            <div class="bubble bubble-ai">
+            <div class="avatar avatar-ai" aria-hidden="true">${SVG_ICONS.aiAvatar}</div>
+            <div class="bubble bubble-ai markdown-surface">
                 <strong>Chat cleared.</strong> How can I assist you next?
             </div>
         </div>
@@ -1199,10 +1223,10 @@ function appendMessageBubble(speakerRole, bubbleHtml) {
 
     const speakerIcon = document.createElement('div');
     speakerIcon.className = `avatar ${speakerRole === 'user' ? 'avatar-user' : 'avatar-ai'}`;
-    speakerIcon.textContent = speakerRole === 'user' ? '👤' : '✨';
+    speakerIcon.innerHTML = speakerRole === 'user' ? SVG_ICONS.userAvatar : SVG_ICONS.aiAvatar;
 
     const textBubble = document.createElement('div');
-    textBubble.className = `bubble ${speakerRole === 'user' ? 'bubble-user' : 'bubble-ai'}`;
+    textBubble.className = `bubble ${speakerRole === 'user' ? 'bubble-user' : 'bubble-ai markdown-surface'}`;
     if (speakerRole === 'user') {
         textBubble.textContent = bubbleHtml;
     } else {
@@ -1298,6 +1322,18 @@ document.addEventListener('DOMContentLoaded', () => {
             closeApiModal();
         }
     });
+
+    const taskDirectiveBox = document.getElementById('taskDirectiveInputBox');
+    if (taskDirectiveBox && taskDirectiveBox.addEventListener) {
+        taskDirectiveBox.addEventListener('keydown', (keyboardEvent) => {
+            if ((keyboardEvent.ctrlKey || keyboardEvent.metaKey) && keyboardEvent.key === 'Enter') {
+                keyboardEvent.preventDefault();
+                if (!isTaskRunning) {
+                    triggerBrowserWorkflow();
+                }
+            }
+        });
+    }
 
     const promptTextareaField = document.getElementById('chatQueryInputBox');
     if (promptTextareaField) {
