@@ -14,7 +14,8 @@ class TaskHistoryDatabase:
         cls.DB_PATH.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(str(cls.DB_PATH), timeout=5.0)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA synchronous=FULL")
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
         return conn
 
     @classmethod

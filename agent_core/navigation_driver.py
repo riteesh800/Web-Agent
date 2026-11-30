@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Tuple
@@ -18,45 +19,78 @@ from .provider_failover import construct_agent_llm, analyze_provider_exception
 
 _LAST_INSPECT_OPEN_TS: float = 0.0
 _INSPECT_OPEN_COOLDOWN_S: float = 15.0
+REPL_HELPERS_DIR = Path(__file__).resolve().parent / "repl_helpers"
+
+
+def configure_repl_helpers_env() -> Path:
+    """Ensure browser-harness loads our resilient REPL helpers (smart_click, dom_overview, inspect_visual_grid)."""
+    if REPL_HELPERS_DIR.is_dir():
+        os.environ.setdefault("BH_AGENT_WORKSPACE", str(REPL_HELPERS_DIR))
+    return REPL_HELPERS_DIR
+
+
+def prepare_agent_workspace(workspace_dir: Optional[Path] = None) -> Path:
+    """Create or populate an Agent workspace with .browser-use/agent-workspace/agent_helpers.py."""
+    ws = Path(workspace_dir) if workspace_dir is not None else Path(tempfile.mkdtemp(prefix="web-agent-ws-"))
+    target_dir = ws / ".browser-use" / "agent-workspace"
+    target_dir.mkdir(parents=True, exist_ok=True)
+    src_helpers = REPL_HELPERS_DIR / "agent_helpers.py"
+    if src_helpers.is_file():
+        shutil.copy2(src_helpers, target_dir / "agent_helpers.py")
+    return ws
+
+
+configure_repl_helpers_env()
 
 BROWSER_SPEED_DIRECTIVES = (
-    "HIGH-SPEED BROWSING & RESEARCH INSTRUCTIONS:\n"
-    "1. DIRECT NAVIGATION & SEARCH URLS:\n"
-    "   - If target store/site is specified (Amazon, YouTube, Google, Wikipedia, Reddit, etc.), "
-    "navigate directly to its target or search URL rather than loading a homepage and typing in a search box:\n"
-    "     e.g., `https://www.amazon.com/s?k=<query>`, `https://www.youtube.com/results?search_query=<query>`, "
-    "`https://www.google.com/search?q=<query>`, `https://en.wikipedia.org/wiki/Special:Search?search=<query>`.\n"
-    "   - Use a search engine only when the target domain is unknown.\n\n"
-    "2. INSTANT FILTERING & SORTING:\n"
-    "   - Append sort query arguments directly to URL for 0-step sorting (e.g. Amazon: `&s=price-asc-rank`).\n\n"
-    "3. BATCH ACTIONS & RAPID DOM EXTRACTION (MINIMIZE STEPS):\n"
-    "   - Combine everything known in ONE `python(...)` cell: always pair `goto_url(url)` with `bu.state()` "
-    "(or `wait_for_load(); js(...)`) in the same cell so you never waste an extra turn just waiting to see the page.\n"
-    "   - Chain consecutive form fills and submit/clicks in ONE cell (`bu.type(id, val, enter=True)` or `bu.type(id, val); bu.click(btn_id)`).\n"
-    "   - Extract structured cards or listings using concise `js(...)` evaluation rather than scrolling repeatedly.\n"
-    "   - Never add `time.sleep()`, `wait_for_load()`, or `wait_for_network_idle()` after `bu.*` calls (they already settle), "
-    "and skip `screenshot()` unless visual pixel inspection is truly required.\n"
-    "   - CRITICAL TOOL RULE: `finish` and `finish_from_repl` are TOP-LEVEL AGENT TOOLS, NOT Python functions inside the `python` REPL. "
-    "Never write `finish(...)` or `finish_from_repl(...)` inside `python` code. As soon as `[state]` or `js(...)` shows the answer, "
-    "call the `finish` or `finish_from_repl` tool directly without extra verification steps.\n\n"
-    "4. CAPTCHA & HUMAN VERIFICATION HANDLING:\n"
-    "   - When ANY security check, CAPTCHA, reCAPTCHA, hCaptcha, Cloudflare turnstile, or 'verify you are human' prompt appears:\n"
-    "     DO NOT attempt to solve, guess, or bypass it automatically.\n"
-    "     Immediately call `pause_for_human_verification` with a brief description of the challenge.\n"
-    "     The frontend UI will alert the user to complete verification in the visible Microsoft Edge window.\n"
-    "     Once resumed, re-inspect the page DOM and proceed with the task.\n\n"
-    "5. ACCOUNT SIGN-IN SECURITY REJECTIONS (E.G. GMAIL / GOOGLE):\n"
-    "   - If Google Sign-In or any login portal shows 'Couldn't sign you in' / 'This browser or app may not be secure' "
-    "(e.g. accounts.google.com/v3/signin/rejected) OR shows an unexpected sign-in page for a task expecting an already logged-in account:\n"
-    "     DO NOT repeatedly click 'Try again' or attempt workarounds.\n"
-    "     Stop immediately and report clearly that isolated automation mode does not share your Microsoft Edge logins and may be blocked by Google's browser-security check. "
-    "Instruct the user to keep 'Use Open Edge Browser (Gmail / Logged-In Sites)' checked in the Web Agent UI, enable remote debugging "
-    "at edge://inspect/#remote-debugging in Microsoft Edge, and sign in normally there.\n\n"
-    "6. ATTACHED EDGE TAB SAFETY & GMAIL WORKFLOW:\n"
-    "   - Never close or navigate away from the Web Agent UI tab (127.0.0.1:5000 or localhost:5000); always work in a separate tab.\n"
-    "   - For Gmail / logged-in tasks, navigate to https://mail.google.com in your working tab. If multiple Gmail accounts are signed in, inspect/switch accounts as requested or clearly list which accounts/senders are visible if a specific sender was not named.\n\n"
-    "7. STRUCTURED REPORTING:\n"
-    "   - Conclude with a clean, bulleted Markdown synthesis including relevant summaries, names, links, and pricing as appropriate for the task."
+    "HIGH-SPEED & COMPLETE-EXECUTION BROWSING INSTRUCTIONS:\n"
+    "1. ZERO-SKIPPING TASK CHECKLIST (MANDATORY):\n"
+    "   - On Step 1 in Python, parse EVERY requirement and constraint from the user's request into a dict variable `task_plan` "
+    "(e.g. login/email account, city/nearest venue/place, item/format/language, quantity/people count, price/budget limit, "
+    "quality/seat preference, and exact stopping page/gate). Keep `task_plan` updated in the persistent REPL.\n"
+    "   - NEVER skip any user requirement or assume a step succeeded without verifying it in the live page DOM/state. "
+    "Never call `finish` / `finish_from_repl` until EVERY requested constraint is verified OR the requested stopping gate is visibly reached.\n\n"
+    "2. NAVIGATION, DATES & AVOIDING URL GUESSING:\n"
+    "   - For simple search/read tasks on known generic search sites (`amazon.com/s?k=`, `youtube.com/results?search_query=`, "
+    "`google.com/search?q=`, `en.wikipedia.org/wiki/Special:Search?search=`), direct search URLs are great.\n"
+    "   - For interactive booking, ticketing, checkout, food/travel, or account sites, navigate to the site's root/requested URL and use its "
+    "real search bar, location picker, and filters — NEVER invent deep URLs or guess date slugs from memory "
+    "(check `datetime.date.today()` in Python whenever today's date is needed).\n\n"
+    "3. FAST BATCHED EXECUTION & RESILIENT HELPERS:\n"
+    "   - Combine known navigation and reads in ONE `python(...)` cell (`goto_url(url); bu.state()` or `dom_overview(...)`).\n"
+    "   - Never call `bu.state(max=...)` with `max > 9000`: REPL output clips at 12,000 chars and would cut off modals at the bottom of the page! "
+    "Use `bu.state(max=8000)` or `dom_overview(query='...')` (which puts open dialogs/modals FIRST and never overflows).\n"
+    "   - If `bu.click(id)` fails with `Target covered`, `outside viewport`, or stale ID, immediately use `smart_click(id_or_text, text_hint='...')` "
+    "(handles sticky headers/footers and reports new tabs or dialogs). Use `dismiss_overlays()` if a stray dropdown backdrop blocks clicks.\n"
+    "   - Avoid blind `time.sleep()` after `bu.*` calls; use brief waits only when polling popups (`wait_for_new_tab(...)`).\n"
+    "   - CRITICAL TOOL RULE: `finish` and `finish_from_repl` are TOP-LEVEL AGENT TOOLS, NOT Python functions inside `python`.\n\n"
+    "4. LOGIN, ACCOUNT SWITCHING & OAUTH / GMAIL POPUPS:\n"
+    "   - NEVER assume you are signed in from a guest/generic menu (e.g. 'Hi, Guest'). Verify the displayed user email/profile actually reflects the signed-in account.\n"
+    "   - Before clicking 'Continue with Google' / SSO login, record `main_tab = current_tab()['targetId']` and `tabs_before = {t['targetId'] for t in list_tabs()}`.\n"
+    "   - After clicking, call `popup = wait_for_new_tab(tabs_before, timeout=5.0)` and `switch_tab(popup)`! Do NOT abandon the popup early: "
+    "select the requested Gmail account (or logged-in account), AND complete any follow-up OAuth consent / 'Continue' / 'Allow' / 'Confirm' buttons "
+    "inside the popup, then wait ~1.5s and `switch_tab(main_tab)` to verify the main site is actually logged in.\n"
+    "   - If a task asks to switch to a specific Gmail account (e.g. on Google Forms/Workspace), verify that exact email is active before submitting.\n"
+    "   - If Google Sign-In shows 'Couldn't sign you in' / 'This browser or app may not be secure', report that Open Edge mode with remote debugging is required.\n\n"
+    "5. PROXIMITY, BUDGET MATH & VISUAL / SEAT-MAP SELECTION:\n"
+    "   - NEAREST PLACE: If the user asks for the nearest venue/mall/store/branch to a mentioned place, check location/area filters on the site, "
+    "and if distances aren't shown, open a quick search/maps check in another tab (`new_tab(...)`, then `switch_tab(main_tab)` back) to verify the closest venue before choosing.\n"
+    "   - BUDGET & QUANTITY: When total budget `B` and quantity `N` are specified, enforce `total <= B` (`max_per_unit = B / N`). Check other showtimes/options if the first exceeds budget. "
+    "At checkout/order summary, re-check the final payable total INCLUDING convenience fees/taxes; if fees push total over `B`, go back and choose a lower affordable tier.\n"
+    "   - VISUAL PICKERS & SEAT MAPS: Never guess a seat/grid layout from `bu.state()` alone. ALWAYS call BOTH `inspect_visual_grid()` AND `screenshot()` "
+    "on seat maps, calendars, or canvas/SVG pickers so you see screen/stage orientation, row order, legend (available vs sold/booked), and exact `(x, y)` coordinates. "
+    "Select the best-experience affordable seats (center seats in middle-to-upper/optimal rows away from extreme edges/neck-strain front row; adjacent seats when `N >= 2`) "
+    "and verify all `N` seats show as selected before proceeding.\n\n"
+    "6. INTERMEDIATE CHECKOUT STEPS, CAPTCHAS & PAYMENT GATE STOP:\n"
+    "   - When asked to reach checkout/payment (e.g. 'do not stop until payment page comes'), NEVER stop on search results, showtimes, seat selection, "
+    "terms/age popups, food/add-on upsells (click Skip/Continue), contact confirmation, or order summary. Keep advancing visibly in front of the user.\n"
+    "   - PAYMENT GATE STOP: Stop ONLY when the actual Payment Gateway / Payment Methods page (showing UPI / QR / Card / NetBanking / Wallets / Checkout Pay) "
+    "is visibly loaded. NEVER submit actual payment or card/UPI PINs — immediately call `finish(..., success=True)` with verified details (account, venue, item/show, seats, total price, URL).\n"
+    "   - HUMAN VERIFICATION RULE: Call `pause_for_human_verification` ONLY for actual human-only blockers (CAPTCHA, reCAPTCHA, Cloudflare, 2FA/phone prompt, or OTP) — "
+    "NEVER call it just because an OAuth popup opened in another tab.\n\n"
+    "7. ATTACHED EDGE TAB SAFETY & REPORTING:\n"
+    "   - Never close or navigate away from the Web Agent UI tab (`127.0.0.1:5000` / `localhost:5000`).\n"
+    "   - Conclude with a concise, verified Markdown summary matching everything actually observed."
 )
 
 
@@ -201,8 +235,9 @@ def build_verification_controller(
 
     @controller.action(
         description=(
-            "Pause execution for human verification when ANY anti-bot challenge, CAPTCHA, reCAPTCHA, "
-            "hCaptcha, Cloudflare turnstile, or 'verify you are human' prompt appears on the page. "
+            "Pause execution for human verification ONLY when an actual human-only challenge blocks progress "
+            "(anti-bot CAPTCHA, reCAPTCHA, hCaptcha, Cloudflare Turnstile, 2FA/phone prompt, OTP, or security block). "
+            "Do NOT call this merely because a Google/SSO login popup opened in another tab — check list_tabs() first. "
             "Alerts the user in the frontend UI to complete the verification in Microsoft Edge."
         )
     )
@@ -585,6 +620,14 @@ def _is_ui_tab_url(tab_url: str, ui_netloc: Optional[str] = None) -> bool:
     return netloc in {"127.0.0.1:5000", "localhost:5000"}
 
 
+def _is_ui_or_inspect_tab_url(tab_url: str, ui_netloc: Optional[str] = None) -> bool:
+    """Return True if a tab URL is the Web Agent UI itself or an internal inspect/devtools tab."""
+    if _is_ui_tab_url(tab_url, ui_netloc=ui_netloc):
+        return True
+    lower = (tab_url or "").strip().lower()
+    return lower.startswith(("devtools://", "edge://inspect", "chrome://inspect"))
+
+
 async def ensure_attached_working_tab(browser_session: Any, ui_netloc: Optional[str] = None) -> None:
     """Ensure an attached Edge Browser session works in a dedicated visible tab, never hijacking the Web Agent UI tab."""
     if getattr(browser_session, "kind", None) != "cdp":
@@ -607,7 +650,7 @@ async def ensure_attached_working_tab(browser_session: Any, ui_netloc: Optional[
     current_id = current.get("targetId") if isinstance(current, dict) else None
     current_url = (current.get("url") or "") if isinstance(current, dict) else ""
 
-    if current_id and not _is_ui_tab_url(current_url, ui_netloc=ui_netloc):
+    if current_id and not _is_ui_or_inspect_tab_url(current_url, ui_netloc=ui_netloc):
         try:
             await asyncio.to_thread(_daemon_cdp, daemon_name, "Target.activateTarget", None, targetId=current_id)
         except Exception:
@@ -665,6 +708,7 @@ class BrowserSessionManager:
         return cls._singleton_handle
 
     async def acquire_session(self, background_operation: bool, browser_mode: str = "isolated") -> Browser:
+        configure_repl_helpers_env()
         normalized_mode = normalize_browser_mode(browser_mode)
         target_kind = "cdp" if normalized_mode == "attached" else "chromium"
 
@@ -754,7 +798,13 @@ class BrowserSessionManager:
             if tail_msg and tail_msg.strip():
                 extracted_summary = tail_msg.strip()
 
-        is_valid_run = execution_output.status == "completed" and not execution_output.has_errors() and bool(extracted_summary)
+        agent_success = getattr(execution_output, "success", None)
+        is_valid_run = (
+            execution_output.status == "completed"
+            and not execution_output.has_errors()
+            and bool(extracted_summary)
+            and (agent_success is not False)
+        )
 
         if not extracted_summary:
             fault_memo = getattr(execution_output, "error", "") or ""

@@ -39,6 +39,7 @@ from agent_core.navigation_driver import (
     format_browser_connection_guidance,
     normalize_browser_mode,
     open_edge_inspect_page,
+    prepare_agent_workspace,
 )
 from browser_use import Agent
 
@@ -488,6 +489,14 @@ async def browser_agent_stream(incoming_call):
                         )
                     ui_netloc = getattr(getattr(incoming_call, "url", None), "netloc", None)
                     await ensure_attached_working_tab(browser_handle, ui_netloc=ui_netloc)
+                    if getattr(browser_handle, "kind", None) == "cdp" and callable(getattr(browser_handle, "_daemon_name", None)):
+                        daemon_id = browser_handle._daemon_name()
+                        if isinstance(daemon_id, str) and daemon_id:
+                            try:
+                                from browser_use.browser.browser import _daemon_cdp
+                                await asyncio.to_thread(_daemon_cdp, daemon_id, "Page.bringToFront")
+                            except Exception:
+                                pass
                 else:
                     browser_handle = await manager_handle.acquire_session(background_operation=effective_background)
                     if (
@@ -531,13 +540,18 @@ async def browser_agent_stream(incoming_call):
                     verification_controller = build_verification_controller()
                     system_extension = BROWSER_SPEED_DIRECTIVES
 
+                reasoning_level = (ConfigRegistry.lookup_secret("AGENT_REASONING") or "medium").lower()
+                if reasoning_level not in {"low", "medium", "high"}:
+                    reasoning_level = "medium"
+
                 navigation_agent = Agent(
                     task=goal_directive,
                     llm=llm_runtime,
                     browser=browser_handle,
                     controller=verification_controller,
                     extend_system_message=system_extension,
-                    reasoning="low",
+                    reasoning=reasoning_level,
+                    workspace=prepare_agent_workspace(),
                     highlight_actions=False,
                     mode="ultrafast",
                     judge=False,

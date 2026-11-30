@@ -1,6 +1,7 @@
 import asyncio
 import copy
 import logging
+import re
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -40,16 +41,37 @@ _OPENAI_ONLY_SETTINGS = frozenset({
     "openai_include_raw_annotations",
 })
 
-DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+DEFAULT_GEMINI_MODEL = "gemini-3-flash-preview"
+DEFAULT_GEMINI_FALLBACK_MODELS = (
+    "gemini-3-flash-preview",
+    "gemini-3.5-flash-lite",
+    "gemini-3.8-flash",
+    "gemini-3.5-flash",
+    "gemini-3.1-flash-lite",
+)
 DEFAULT_GROQ_MODEL = "qwen/qwen3.8-27b"
+DEFAULT_GROQ_MODELS = (
+    "qwen/qwen3.8-27b",
+    "openai/gpt-oss-120b",
+    "openai/gpt-oss-20b",
+)
 DEFAULT_OPENROUTER_MODELS = (
     "nvidia/nemotron-3.5-super-vl:free",
+    "google/gemma-4-31b-it:free",
     "openrouter/free",
     "particle-ai/particle-1:free",
-    "google/gemma-4-31b-it:free",
     "nvidia/nemotron-3.5-lightning:free",
 )
-_TEXT_ONLY_MODEL_HINTS = ("nemotron-3.5-lightning", "nemotron-3-ultra", "ernie-5.5-flash", "lfm-3", "flint-v1")
+_TEXT_ONLY_MODEL_HINTS = (
+    "nemotron-3.5-lightning",
+    "nemotron-3-ultra",
+    "ernie-5.5-flash",
+    "lfm-3",
+    "flint-v1",
+    "particle-1",
+    "gpt-oss",
+    "qwen3.8",
+)
 
 PROVIDER_LABELS = {
     "gemini": "Google Gemini",
@@ -198,7 +220,7 @@ def _cooldown_for_error(failure: Any, default_cooldown: float) -> float:
     if _is_token_or_context_error(failure):
         return min(default_cooldown, 15.0)
     if any(tok in text for tok in ("429", "resource_exhausted", "rate limit", "ratelimit", "too many requests")):
-        return max(default_cooldown, 45.0)
+        return max(default_cooldown, 60.0)
     return default_cooldown
 
 
@@ -225,14 +247,9 @@ def _truncate_text(text: str, max_chars: int) -> str:
 
 
 def _extract_url_from_text(text: str) -> str:
-    for line in (text or "").splitlines():
-        stripped = line.strip()
-        if stripped.startswith("URL:") or stripped.startswith("url:"):
-            return stripped.split(":", 1)[1].strip()[:200]
-        if "https://" in stripped or "http://" in stripped:
-            for token in stripped.split():
-                if token.startswith(("http://", "https://")):
-                    return token.rstrip(".,);]")[:200]
+    match = re.search(r"https?://[^\s'\"\\<>\]\)]+", text or "")
+    if match:
+        return match.group(0).rstrip(".,);]")[:200]
     return ""
 
 
@@ -438,9 +455,9 @@ class ExecutionHandoffHistory:
         for part in response.parts:
             if isinstance(part, ToolCallPart):
                 args_str = str(part.args)
-                snippets.append(f"{part.tool_name}({args_str[:180]})")
+                snippets.append(f"{part.tool_name}({args_str[:220]})")
             elif isinstance(part, TextPart) and (part.content or "").strip():
-                snippets.append(f"text: {part.content.strip()[:140]}")
+                snippets.append(f"text: {part.content.strip()[:160]}")
         return " | ".join(snippets) if snippets else "(action)"
 
     @staticmethod
@@ -455,13 +472,13 @@ class ExecutionHandoffHistory:
                 url = _extract_url_from_text(raw)
                 if url:
                     found_url = url
-                outcomes.append(_truncate_text(raw, 240))
+                outcomes.append(_truncate_text(raw, 360))
             elif isinstance(part, (RetryPromptPart, RetryFeedbackPart)):
                 text = part.model_response() if hasattr(part, "model_response") else str(part.content)
-                outcomes.append(_truncate_text(text, 200))
+                outcomes.append(_truncate_text(text, 240))
             elif isinstance(part, UserPromptPart) and isinstance(part.content, str):
                 if "[MODEL HANDOFF HISTORY]" not in part.content:
-                    outcomes.append(_truncate_text(part.content, 160))
+                    outcomes.append(_truncate_text(part.content, 200))
         return " | ".join(outcomes), found_url
 
     def format_handoff_context(
@@ -482,7 +499,7 @@ class ExecutionHandoffHistory:
             ),
         ]
         if self.task_goal:
-            lines.append(f"Original Task: {self.task_goal[:500]}")
+            lines.append(f"Original Task: {self.task_goal[:2500]}")
         if self.last_url:
             lines.append(f"Latest Observed Browser URL: {self.last_url}")
         if self.steps:
@@ -783,21 +800,19 @@ class ResilientModelBridge(WrapperModel):
         }
 
     def _select_candidate_indices(self, now_ts: float) -> List[int]:
-        """Return provider indices ordered by sticky active, then healthy available peers, then soonest cooldown."""
+        """Return provider indices ordered by priority among available peers, then soonest cooldown."""
         n = len(self.providers)
         available: List[int] = []
         cooled_down: List[int] = []
 
-        # Start from the current active provider if it's available; otherwise scan others in priority order.
-        order = [self._active_index] + [idx for idx in range(n) if idx != self._active_index]
-        for idx in order:
+        # Prefer highest-priority available provider so temporary failovers upgrade back once cooldown elapses.
+        for idx in range(n):
             slot = self.providers[idx]
             if slot.is_available(now_ts):
                 available.append(idx)
             else:
                 cooled_down.append(idx)
 
-        # Prefer available providers (if active failed/cooled, try non-active available providers in priority order).
         cooled_down.sort(key=lambda idx: self.providers[idx].cooldown_until)
         return available + cooled_down
 
@@ -839,6 +854,10 @@ class ResilientModelBridge(WrapperModel):
             tuning_params,
             drop_tool_choice=drop_tool_choice,
         )
+        if slot.provider_id == "gemini" and isinstance(sanitized_params, dict):
+            profile = getattr(model_obj, "profile", None)
+            if isinstance(profile, dict) and profile.get("supports_thinking") is False:
+                sanitized_params = {k: v for k, v in sanitized_params.items() if k != "thinking"}  # type: ignore[assignment]
 
         # Run model-specific message preparation if the model is a Pydantic AI Model (avoid calling twice on stubs).
         prepared_params = call_parameters
@@ -870,7 +889,7 @@ class ResilientModelBridge(WrapperModel):
         force_compact: bool = False,
     ) -> Tuple[str, Any, ModelResponse]:
         total_candidates = len(slot.fallback_models)
-        max_submodel_tries = min(total_candidates, 3) if total_candidates > 1 else 1
+        max_submodel_tries = min(total_candidates, 4) if total_candidates > 1 else 1
         last_err: Optional[Exception] = None
 
         for offset in range(max_submodel_tries):
@@ -1030,8 +1049,9 @@ class ResilientModelBridge(WrapperModel):
                         force_compact=round_num > 0,
                     )
 
-                    had_failover = idx != self._active_index or bool(errors)
-                    old_slot = self.providers[self._active_index]
+                    old_idx = self._active_index
+                    had_failover = idx != old_idx or bool(errors)
+                    old_slot = self.providers[old_idx]
                     old_model = self.active_model_name or old_slot.model_name
                     self._activate_slot(idx, used_name, used_model)
 
@@ -1041,6 +1061,8 @@ class ResilientModelBridge(WrapperModel):
                             brief = "; ".join(f"{lbl}: {_summarize_error_brief(err, old_slot.timeout_s)}" for lbl, _, err in errors)
                         elif errors:
                             brief = _summarize_error_brief(errors[0][2], old_slot.timeout_s)
+                        elif idx < old_idx:
+                            brief = "primary provider recovered"
                         else:
                             brief = "cooldown failover"
                         step_no = len(self.handoff_history.steps) + 1
@@ -1167,21 +1189,51 @@ class ResilientModelBridge(WrapperModel):
         raise RuntimeError("No streaming model available.")
 
 
-def _build_fast_google_model(api_key: str, *, max_retries: int = 0, model_name: str = DEFAULT_GEMINI_MODEL) -> Any:
+def _build_fast_google_model(
+    api_key: str,
+    *,
+    max_retries: int = 0,
+    model_name: str = DEFAULT_GEMINI_MODEL,
+    thinking: Optional[str] = None,
+) -> Any:
     from pydantic_ai.models.google import GoogleModel
     from pydantic_ai.providers.google import GoogleProvider
+
+    settings: Dict[str, Any] = {"max_retries": max_retries}
+    if thinking is not None:
+        settings["thinking"] = thinking
 
     return GoogleModel(
         model_name,
         provider=GoogleProvider(api_key=api_key),
-        settings={"thinking": "low", "max_retries": max_retries},
+        settings=settings,
     )
+
+
+def _build_gemini_models(
+    api_key: str,
+    *,
+    max_retries: int = 0,
+    candidate_names: Sequence[str] = DEFAULT_GEMINI_FALLBACK_MODELS,
+    thinking: Optional[str] = None,
+) -> List[Tuple[str, Any]]:
+    from pydantic_ai.models.google import GoogleModel
+    from pydantic_ai.providers.google import GoogleProvider
+
+    provider = GoogleProvider(api_key=api_key)
+    settings: Dict[str, Any] = {"max_retries": max_retries}
+    if thinking is not None:
+        settings["thinking"] = thinking
+    return [
+        (model_id, GoogleModel(model_id, provider=provider, settings=dict(settings)))
+        for model_id in candidate_names
+    ]
 
 
 def _build_fast_groq_model(
     api_key: str,
     *,
-    timeout: float = 14.0,
+    timeout: float = 28.0,
     model_name: str = DEFAULT_GROQ_MODEL,
 ) -> Any:
     from openai import AsyncOpenAI
@@ -1199,6 +1251,30 @@ def _build_fast_groq_model(
         provider=OpenAIProvider(openai_client=client),
         profile=compatible_profile(),
     )
+
+
+def _build_groq_models(
+    api_key: str,
+    *,
+    timeout: float = 28.0,
+    candidate_names: Sequence[str] = DEFAULT_GROQ_MODELS,
+) -> List[Tuple[str, Any]]:
+    from openai import AsyncOpenAI
+    from pydantic_ai.models.openai import OpenAIChatModel
+    from pydantic_ai.providers.openai import OpenAIProvider
+
+    client = AsyncOpenAI(
+        base_url="https://api.groq.com/openai/v1",
+        api_key=api_key,
+        max_retries=0,
+        timeout=timeout,
+    )
+    provider = OpenAIProvider(openai_client=client)
+    profile = compatible_profile()
+    return [
+        (model_id, OpenAIChatModel(model_id, provider=provider, profile=profile))
+        for model_id in candidate_names
+    ]
 
 
 def _build_openrouter_models(
@@ -1240,42 +1316,55 @@ def construct_agent_llm(
     openrouter_credential = ConfigRegistry.lookup_secret("OPENROUTER_API_KEY")
     openai_credential = ConfigRegistry.lookup_secret("OPENAI_API_KEY")
     claude_credential = ConfigRegistry.lookup_secret("ANTHROPIC_API_KEY")
-    latency_limit = ConfigRegistry.read_numeric_setting("AI_ENGINE_TIMEOUT", 14.0)
+    latency_limit = ConfigRegistry.read_numeric_setting("AI_ENGINE_TIMEOUT", 28.0)
 
     slots: List[ProviderSlot] = []
 
     if gemini_credential:
-        gemini_model_id = ConfigRegistry.lookup_secret("GEMINI_AGENT_MODEL") or DEFAULT_GEMINI_MODEL
-        gemini_wrapped = _build_fast_google_model(gemini_credential, max_retries=0, model_name=gemini_model_id)
+        preferred_gemini = ConfigRegistry.lookup_secret("GEMINI_AGENT_MODEL") or DEFAULT_GEMINI_MODEL
+        gemini_candidates = list(dict.fromkeys([preferred_gemini, *DEFAULT_GEMINI_FALLBACK_MODELS]))
+        gemini_models = _build_gemini_models(
+            gemini_credential,
+            max_retries=0,
+            candidate_names=gemini_candidates,
+        )
         slots.append(
             ProviderSlot(
                 provider_id="gemini",
-                model=gemini_wrapped,
-                model_name=gemini_model_id,
+                model=gemini_models[0][1],
+                model_name=gemini_models[0][0],
                 label="Google Gemini",
                 timeout_s=latency_limit,
                 max_context_chars=220_000,
                 supports_images=True,
+                fallback_models=gemini_models,
             )
         )
 
     if groq_credential:
-        groq_model_id = ConfigRegistry.lookup_secret("GROQ_AGENT_MODEL") or DEFAULT_GROQ_MODEL
-        groq_wrapped = _build_fast_groq_model(groq_credential, timeout=latency_limit, model_name=groq_model_id)
+        preferred_groq = ConfigRegistry.lookup_secret("GROQ_AGENT_MODEL") or DEFAULT_GROQ_MODEL
+        groq_candidates = list(dict.fromkeys([preferred_groq, *DEFAULT_GROQ_MODELS]))
+        groq_models = _build_groq_models(
+            groq_credential,
+            timeout=latency_limit,
+            candidate_names=groq_candidates,
+        )
+        groq_supports_images = "vision" in preferred_groq.lower() or "vl" in preferred_groq.lower()
         slots.append(
             ProviderSlot(
                 provider_id="groq",
-                model=groq_wrapped,
-                model_name=groq_model_id,
+                model=groq_models[0][1],
+                model_name=groq_models[0][0],
                 label="Groq",
                 timeout_s=latency_limit,
-                max_context_chars=24_000,
-                supports_images=True,
+                max_context_chars=12_000,
+                supports_images=groq_supports_images,
+                fallback_models=groq_models,
             )
         )
 
     if openrouter_credential:
-        openrouter_timeout = max(latency_limit, 28.0)
+        openrouter_timeout = max(latency_limit, 30.0)
         or_models = _build_openrouter_models(openrouter_credential, timeout=openrouter_timeout)
         slots.append(
             ProviderSlot(
@@ -1460,7 +1549,7 @@ async def execute_dialogue_query(
             inbound_context.append({"role": speaker_tag, "parts": [{"text": str(past_item.get("text", ""))}]})
         inbound_context.append({"role": "user", "parts": [{"text": prompt_query}]})
 
-        for gemini_candidate in [DEFAULT_GEMINI_MODEL, "gemini-flash-lite-latest", "gemini-2.5-flash-lite"]:
+        for gemini_candidate in [DEFAULT_GEMINI_MODEL, "gemini-3.5-flash-lite", "gemini-flash-latest"]:
             try:
                 gemini_output = remote_client.models.generate_content(model=gemini_candidate, contents=inbound_context)
                 if gemini_output.text and gemini_output.text.strip():
