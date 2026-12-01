@@ -1,116 +1,101 @@
-# 🌐 Web Agent — Autonomous Browser & AI Assistant
+# 🌐 Web Agent — Autonomous Browser & AI Orchestrator
 
-A full-stack web application that combines **autonomous browser automation** (supporting **Google Chrome**, **Microsoft Edge**, and **Brave**) with a **multi-provider AI chatbot**. The browser agent opens a new tab in your browser, navigates websites, performs research/automation tasks, and returns structured results — which can then be discussed with the built-in AI assistant.
+A full-stack web application combining **autonomous browser automation** (for **Google Chrome**, **Microsoft Edge**, and **Brave**) with a **multi-provider AI chatbot**. The agent opens a new tab in your browser, navigates websites, fills forms from attached documents, handles visual pickers and OAuth popups, streams live logs, and lets you discuss the results with the built-in AI assistant.
 
-## Supported Browsers
+---
 
-| Browser | Status | Notes |
-|---------|--------|-------|
-| **Google Chrome** (Desktop) | ✅ Supported | Uses `chrome://inspect/#remote-debugging` |
-| **Microsoft Edge** (Desktop) | ✅ Supported | Uses `edge://inspect/#remote-debugging` |
-| **Brave** (Desktop) | ✅ Supported | Uses `brave://inspect/#remote-debugging` |
-| **Mozilla Firefox / Safari / Samsung Internet / Mobile** | ❌ Not Supported | Friendly UI prompt advises switching to Chrome, Edge, or Brave |
+## ✨ Features
 
-## Features
+- **Multi-Browser Automation (Chrome, Edge & Brave)** — Automatically detects your desktop browser and connects via CDP (`chrome://inspect/#remote-debugging`, `edge://inspect/#remote-debugging`, or `brave://inspect/#remote-debugging`). Unsupported browsers (Firefox, Safari, mobile browsers) get a clear notice while still allowing access to the AI Chatbot.
+- **Open Browser, Background & Cloud Modes** — Run tasks in a dedicated new tab inside your already logged-in browser (without disturbing the Web Agent UI tab), in an isolated/headless Chromium window, or via Browser-Use Cloud (`BROWSER_USE_API_KEY`).
+- **Document Context Sidebar (`.txt` / `.md` Form Filling)** — Upload a `.txt` or `.md` profile/document (up to 512 KB) in the left sidebar and toggle **"Use attached document to fill details"** ON/OFF (even mid-run). The agent matches fields semantically and never guesses missing values.
+- **Interactive Pause & Resume (CAPTCHA & Missing Info)** — Automatically pauses and alerts you in the UI when a CAPTCHA/2FA challenge appears (**Done — Continue Task**) or when a form asks for info not in your attached document (**Continue** after you type it in the browser).
+- **Tri-Engine AI Failover & Handoff** — Automatically falls back across **Google Gemini → Groq → OpenRouter** (plus OpenAI & Anthropic support) with step-history handoff so a switched model resumes seamlessly without restarting.
+- **Smart Browser Helpers** — Built-in REPL helpers (`smart_click`, `dom_overview`, `inspect_visual_grid`, `wait_for_new_tab`, `dismiss_overlays`) for sticky headers, seat maps/calendars, and Google/SSO login popups.
+- **AI Chatbot & Result Handoff** — Built-in AI Research Assistant with one-click **"Ask AI Chatbot About This Result"** to load browser findings directly into chat memory.
+- **In-App API Key Manager** — Test and save API keys for OpenRouter, Google Gemini, Groq, OpenAI, and Anthropic right from the top bar.
+- **Live Execution Stream & Controls** — Real-time SSE terminal, live active-model badge, `Enter` to run, instant **Stop** button, quick task templates, and **Recent Executions** history (latest 10 tasks).
+- **Supabase + SQLite Persistence** — Stores task history, model handoff snapshots, and attached document state in Supabase PostgreSQL when configured, with automatic local SQLite (`task_history.db`) fallback.
 
-- **Multi-Browser Automation** — Supports **Google Chrome**, **Microsoft Edge**, and **Brave** via CDP, automatically detecting the visitor's browser and showing simple step-by-step setup instructions.
-- **New-Tab Execution on Enter** — Press `Enter` after typing a task to open a new tab in your same browser without disturbing the Web Agent UI or your existing tabs.
-- **Multi-Provider AI Failover** — Automatically falls back between Gemini → Groq → OpenRouter if any provider hits rate limits or errors.
-- **AI Chatbot** — Conversational assistant powered by Gemini, Groq & OpenRouter capable of discussing browser research results.
-- **Live Streaming Logs** — Real-time SSE-based terminal showing browser agent activity.
-- **Supabase + Local SQLite Persistence** — Uses Supabase PostgreSQL (`SUPABASE_URL` + key) when deployed, or local `task_history.db` offline.
-- **Vercel + Local Browser Connector Ready** — Includes `vercel.json`, `api/index.py`, and CORS + Private Network Access headers so a Vercel-hosted frontend can connect to your local browser runner (`python bootstrap.py`).
+---
 
-## Tech Stack
+## 🛠 Tech Stack
 
 | Layer | Technology |
 |-------|-----------|
-| Backend | Python, Starlette, Uvicorn |
-| Browser Engine | browser-use (CDP), Google Chrome / Microsoft Edge / Brave |
-| Database | Supabase (PostgreSQL REST) / SQLite fallback |
-| AI Providers | Google Gemini, Groq, OpenRouter, OpenAI, Anthropic |
-| Frontend | HTML, CSS, JavaScript |
-| Deployment | Vercel (`api/index.py`), Supabase, Docker |
+| **Backend & API** | Python, Starlette, Uvicorn |
+| **Browser Engine** | `browser-use` (CDP), Chrome / Edge / Brave |
+| **AI Providers** | Google Gemini, Groq, OpenRouter, OpenAI, Anthropic |
+| **Database** | Supabase (PostgreSQL REST) / SQLite (`task_history.db`) |
+| **Frontend** | HTML, CSS, JavaScript (`marked.js`) |
+| **Deployment** | Vercel (`api/index.py`, `vercel.json`), Supabase, Docker |
 
-## Project Structure
+---
 
-```
-├── bootstrap.py              # Entry point
-├── dependencies.txt           # Python dependencies
-├── .env                      # API keys (gitignored)
+## 📁 Project Structure
+
+```text
+├── bootstrap.py                     # Local entry point (starts server at 127.0.0.1:5000)
+├── requirements.txt                 # Python dependencies
+├── vercel.json                      # Vercel serverless routing & function config
+├── .env.example                     # Sample environment variables
+├── api/
+│   └── index.py                     # Vercel ASGI entrypoint
 ├── agent_core/
-│   ├── navigation_driver.py   # Browser session management
-│   ├── provider_failover.py   # Multi-LLM failover logic
-│   └── stream_collector.py    # Log streaming handler
+│   ├── navigation_driver.py         # Browser detection, CDP attachment, coordinators & directives
+│   ├── provider_failover.py         # Multi-LLM failover, handoff history & chatbot routing
+│   ├── document_context.py          # .txt/.md document store & missing-info pause coordinator
+│   ├── stream_collector.py          # SSE log queue handler
+│   └── repl_helpers/
+│       └── agent_helpers.py         # smart_click, dom_overview, inspect_visual_grid, popup helpers
 ├── backend/
-│   └── gateway.py             # Starlette API server & routes
+│   └── gateway.py                   # Starlette routes (/api/run, /api/chat, /api/document, /api/keys, etc.)
 ├── core_config/
-│   └── environment_loader.py  # Config & secret management
+│   ├── environment_loader.py        # .env & secret management
+│   ├── history_db.py                # SQLite + Supabase task/handoff persistence
+│   └── supabase_store.py            # Supabase PostgREST client
 ├── frontend/
-│   ├── index.html             # Main UI
-│   ├── styles/theme.css       # Dark theme stylesheet
-│   └── scripts/orchestrator_ui.js  # Frontend logic
+│   ├── index.html                   # Main split workspace UI
+│   ├── styles/theme.css             # Dark theme styles
+│   ├── scripts/orchestrator_ui.js   # UI state, SSE client, browser detection & chat logic
+│   └── media/brand_mark.png         # App logo
 ├── deployment/
+│   ├── supabase_schema.sql          # Supabase tables (task_history, handoff_history, attached_documents)
 │   ├── Dockerfile
 │   ├── docker-compose.yml
-│   └── launch_orchestrator.bat
-└── qa_suite/                  # Unit tests
-    ├── test_settings.py
-    ├── test_fault_detection.py
-    ├── test_failover_engine.py
-    └── test_http_gateway.py
+│   └── launch_orchestrator.bat      # Windows one-click launcher
+└── qa_suite/                        # Verification & regression tests
 ```
 
-## Quick Start (Local)
+---
+
+## 💻 Run Locally
 
 1. **Install dependencies**
    ```bash
    pip install -r requirements.txt
    ```
 
-2. **Configure API keys** — Add your keys to `.env`:
-   ```env
-   OPENROUTER_API_KEY=sk-or-v1-...
-   GOOGLE_API_KEY=your-gemini-key
-   GROQ_API_KEY=gsk_...
-   ```
+2. **Configure environment variables** — Copy `.env.example` to `.env` and add at least one AI provider key (`GOOGLE_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `OPENAI_API_KEY`, or `ANTHROPIC_API_KEY`).
 
-3. **Run the app**
+3. **Start the app**
    ```bash
    python bootstrap.py
    ```
-   Opens automatically at `http://127.0.0.1:5000`
+   The app opens automatically at `http://127.0.0.1:5000` (on Windows, you can also run `deployment\launch_orchestrator.bat`).
 
-## Deploying to Vercel + Supabase
+---
 
-1. **Supabase Setup**:
-   - Create a Supabase project and run [deployment/supabase_schema.sql](deployment/supabase_schema.sql) in the **Supabase SQL Editor**.
-   - Copy your Project URL (`SUPABASE_URL`) and `service_role` or `anon` key (`SUPABASE_SERVICE_ROLE_KEY` or `SUPABASE_ANON_KEY`).
+## 🚀 Deploy to Vercel + Supabase
 
-2. **Vercel Setup**:
-   - Push this repo to GitHub and import it in Vercel (uses [vercel.json](vercel.json) and [api/index.py](api/index.py)).
-   - Add Environment Variables in Vercel Project Settings:
-     - `GOOGLE_API_KEY` / `GROQ_API_KEY` / `OPENROUTER_API_KEY`
-     - `SUPABASE_URL`
-     - `SUPABASE_SERVICE_ROLE_KEY`
-     - Optional: `BROWSER_USE_API_KEY` (for Cloud Browser mode when no local browser connector is running).
+1. Run [deployment/supabase_schema.sql](deployment/supabase_schema.sql) in your **Supabase SQL Editor** to create the persistence tables.
+2. Import this repository into **Vercel** and add your environment variables (`GOOGLE_API_KEY` / `GROQ_API_KEY` / `OPENROUTER_API_KEY`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, and optionally `BROWSER_USE_API_KEY`).
+3. To control your own desktop browser from the Vercel site, run `python bootstrap.py` locally as the **Local Browser Connector** and connect it in the UI banner.
 
-3. **Using Your Own Chrome / Edge / Brave Browser with the Vercel Site**:
-   - Because cloud servers cannot directly access ports on your personal laptop, run `python bootstrap.py` on your laptop as the Local Browser Connector (it runs at `http://127.0.0.1:5000` with CORS & Private Network Access enabled), allow your browser's local-network prompt if asked, and follow the step-by-step on-screen permission instructions.
+---
 
-## Docker
-
-```bash
-cd deployment
-docker-compose up --build
-```
-
-## Running Tests
+## 🧪 Running Tests
 
 ```bash
 python -m qa_suite.run_verification
 ```
-
-## License
-
-This project is for educational and personal use.
