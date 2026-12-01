@@ -1,12 +1,21 @@
 # Environment & Secrets
 .env
 *.env
+!.env.example
 agent_secrets.env
 *.db
+*.db-wal
+*.db-shm
+*.db-journal
 task_history.db
 
-# Documentation (sensitive)
+# Deployment local state
+.vercel/
+
+# Documentation / Reports (keep out of Git)
 *.docx
+*.doc
+*.pdf
 
 # Python
 __pycache__/

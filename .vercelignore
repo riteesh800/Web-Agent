@@ -1,7 +1,14 @@
 .env
+.env.*
+!.env.example
+.vercel/
 *.docx
+*.doc
+*.pdf
 task_history.db
 task_history.db-*
+*.db
+*.db-*
 qa_suite/
 __pycache__/
 *.pyc
