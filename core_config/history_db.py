@@ -1,20 +1,45 @@
 import contextlib
 import json
+import logging
+import os
 import sqlite3
+import tempfile
 import threading
 from pathlib import Path
 from typing import List, Dict, Any, Optional
 
+from core_config.environment_loader import is_serverless_environment
+from core_config.supabase_store import SupabaseStore
+
+_history_logger = logging.getLogger("web_agent.history_db")
+
 
 class TaskHistoryDatabase:
     storage_root = Path(__file__).resolve().parent.parent
-    DB_PATH = storage_root / "task_history.db"
+    _DEFAULT_DB_PATH = storage_root / "task_history.db"
+    DB_PATH = _DEFAULT_DB_PATH
     _db_lock = threading.RLock()
 
     @classmethod
+    def _use_supabase(cls) -> bool:
+        return cls.DB_PATH == cls._DEFAULT_DB_PATH and SupabaseStore.is_configured()
+
+    @classmethod
+    def _effective_sqlite_path(cls) -> Path:
+        if cls.DB_PATH == cls._DEFAULT_DB_PATH and is_serverless_environment():
+            return Path(tempfile.gettempdir()) / "task_history.db"
+        return cls.DB_PATH
+
+    @classmethod
     def _get_connection(cls) -> sqlite3.Connection:
-        cls.DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(str(cls.DB_PATH), timeout=5.0)
+        db_path = cls._effective_sqlite_path()
+        try:
+            db_path.parent.mkdir(parents=True, exist_ok=True)
+            conn = sqlite3.connect(str(db_path), timeout=5.0)
+        except OSError:
+            fallback_path = Path(tempfile.gettempdir()) / db_path.name
+            fallback_path.parent.mkdir(parents=True, exist_ok=True)
+            conn = sqlite3.connect(str(fallback_path), timeout=5.0)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA busy_timeout=5000")
         return conn
@@ -59,6 +84,19 @@ class TaskHistoryDatabase:
         """Persist execution progress and model switch history so later models understand prior steps."""
         if not run_key:
             return
+        if cls._use_supabase():
+            try:
+                SupabaseStore.save_handoff_snapshot(
+                    run_key=run_key,
+                    task_text=task_text,
+                    active_provider=active_provider,
+                    active_model=active_model,
+                    steps=steps,
+                    switches=switches,
+                )
+                return
+            except Exception as exc:
+                _history_logger.warning(f"Supabase save_handoff_snapshot fallback to SQLite: {exc}")
         with cls._db_lock:
             cls.initialize()
             with contextlib.closing(cls._get_connection()) as conn:
@@ -96,6 +134,11 @@ class TaskHistoryDatabase:
         """Load a persisted handoff history snapshot by run_key."""
         if not run_key:
             return None
+        if cls._use_supabase():
+            try:
+                return SupabaseStore.get_handoff_snapshot(run_key)
+            except Exception as exc:
+                _history_logger.warning(f"Supabase get_handoff_snapshot fallback to SQLite: {exc}")
         with cls._db_lock:
             cls.initialize()
             with contextlib.closing(cls._get_connection()) as conn:
@@ -129,6 +172,12 @@ class TaskHistoryDatabase:
         cleaned_task = (task_text or "").strip()
         if not cleaned_task:
             return
+        if cls._use_supabase():
+            try:
+                SupabaseStore.record_task(cleaned_task, succeeded)
+                return
+            except Exception as exc:
+                _history_logger.warning(f"Supabase record_task fallback to SQLite: {exc}")
         with cls._db_lock:
             cls.initialize()
             with contextlib.closing(cls._get_connection()) as conn:
@@ -148,6 +197,11 @@ class TaskHistoryDatabase:
     @classmethod
     def get_recent_tasks(cls, limit: int = 10) -> List[Dict[str, Any]]:
         safe_limit = max(1, int(limit))
+        if cls._use_supabase():
+            try:
+                return SupabaseStore.get_recent_tasks(limit=safe_limit)
+            except Exception as exc:
+                _history_logger.warning(f"Supabase get_recent_tasks fallback to SQLite: {exc}")
         with cls._db_lock:
             cls.initialize()
             with contextlib.closing(cls._get_connection()) as conn:
@@ -168,6 +222,12 @@ class TaskHistoryDatabase:
 
     @classmethod
     def clear_all(cls):
+        if cls._use_supabase():
+            try:
+                SupabaseStore.clear_tasks()
+                return
+            except Exception as exc:
+                _history_logger.warning(f"Supabase clear_all fallback to SQLite: {exc}")
         with cls._db_lock:
             cls.initialize()
             with contextlib.closing(cls._get_connection()) as conn:

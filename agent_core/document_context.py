@@ -12,7 +12,7 @@ MAX_PROMPT_DOCUMENT_CHARS = 12_000
 MAX_PREVIEW_CHARS = 2_000
 
 MISSING_INFO_WARNING_TEMPLATE = (
-    "I don't know this information. Please enter it there in Microsoft Edge and press Continue — "
+    "I don't know this information. Please enter it there in your browser and press Continue — "
     "I will continue my work."
 )
 
@@ -92,6 +92,7 @@ class AttachedDocumentStore:
         self.use_document: bool = False
         self.uploaded_at: Optional[float] = None
         self._toggle_listener: Optional[Callable[[bool], None]] = None
+        self._allow_supabase_sync: bool = True
 
     @classmethod
     def get_store(cls) -> "AttachedDocumentStore":
@@ -100,6 +101,46 @@ class AttachedDocumentStore:
                 if cls._instance is None:
                     cls._instance = AttachedDocumentStore()
         return cls._instance
+
+    def _sync_to_supabase(self) -> None:
+        if not self._allow_supabase_sync:
+            return
+        try:
+            from core_config.supabase_store import SupabaseStore
+            if not SupabaseStore.is_configured():
+                return
+            SupabaseStore.save_attached_document(
+                doc_id=self.doc_id,
+                filename=self.filename,
+                content=self.content,
+                size_bytes=self.size_bytes,
+                line_count=self.line_count,
+                field_count=self.field_count,
+                use_document=self.use_document,
+            )
+        except Exception:
+            pass
+
+    def _hydrate_from_supabase_if_needed(self) -> None:
+        if not self._allow_supabase_sync or self.doc_id:
+            return
+        try:
+            from core_config.supabase_store import SupabaseStore
+            if not SupabaseStore.is_configured():
+                return
+            remote = SupabaseStore.get_attached_document()
+            if not remote:
+                return
+            if remote.get("doc_id") and remote.get("content"):
+                self.doc_id = remote.get("doc_id")
+                self.filename = remote.get("filename")
+                self.content = remote.get("content") or ""
+                self.size_bytes = int(remote.get("size_bytes") or 0)
+                self.line_count = int(remote.get("line_count") or 0)
+                self.field_count = int(remote.get("field_count") or 0)
+                self.use_document = bool(remote.get("use_document"))
+        except Exception:
+            pass
 
     def register_toggle_listener(self, listener: Optional[Callable[[bool], None]]):
         with self._lock:
@@ -117,6 +158,7 @@ class AttachedDocumentStore:
             self.line_count = len(lines)
             self.field_count = len(entries)
             self.uploaded_at = time.time()
+            self._sync_to_supabase()
             return self.get_status()
 
     def clear_document(self) -> Dict[str, Any]:
@@ -128,6 +170,7 @@ class AttachedDocumentStore:
             self.line_count = 0
             self.field_count = 0
             self.uploaded_at = None
+            self._sync_to_supabase()
             return self.get_status()
 
     def set_use_document(self, enabled: bool) -> Dict[str, Any]:
@@ -135,9 +178,11 @@ class AttachedDocumentStore:
         listener: Optional[Callable[[bool], None]] = None
         changed = False
         with self._lock:
+            self._hydrate_from_supabase_if_needed()
             changed = self.use_document != new_flag
             self.use_document = new_flag
             listener = self._toggle_listener
+            self._sync_to_supabase()
             status = self.get_status()
         if changed and listener is not None:
             try:
@@ -148,11 +193,13 @@ class AttachedDocumentStore:
 
     def is_enabled(self) -> bool:
         with self._lock:
+            self._hydrate_from_supabase_if_needed()
             return self.use_document
 
     def get_document_snapshot(self, expected_doc_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
         """Return document payload if one exists (and matches expected_doc_id when supplied)."""
         with self._lock:
+            self._hydrate_from_supabase_if_needed()
             if not self.doc_id or not self.content:
                 return None
             if expected_doc_id and expected_doc_id != self.doc_id:
@@ -170,12 +217,14 @@ class AttachedDocumentStore:
     def get_active_document(self, expected_doc_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
         """Return the document ONLY when use_document toggle is ON."""
         with self._lock:
+            self._hydrate_from_supabase_if_needed()
             if not self.use_document:
                 return None
             return self.get_document_snapshot(expected_doc_id=expected_doc_id)
 
     def get_status(self) -> Dict[str, Any]:
         with self._lock:
+            self._hydrate_from_supabase_if_needed()
             has_doc = bool(self.doc_id and self.content)
             preview = ""
             if has_doc:
@@ -206,6 +255,7 @@ class AttachedDocumentStore:
             self.use_document = False
             self.uploaded_at = None
             self._toggle_listener = None
+            self._allow_supabase_sync = False
 
 
 class MissingInfoCoordinator:

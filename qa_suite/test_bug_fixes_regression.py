@@ -179,9 +179,19 @@ class TestBugFixesRegression(unittest.TestCase):
         self.assertEqual(str_toggle.status_code, 200)
         self.assertFalse(str_toggle.json()["use_document"])
 
-        chrome_resp = client.get("/api/run?task=test&browser_mode=chrome")
-        self.assertEqual(chrome_resp.status_code, 200)
-        self.assertIn("Google Chrome is strictly disallowed", chrome_resp.text)
+        with patch("agent_core.navigation_driver.find_browser_devtools_port", return_value=None), \
+             patch("agent_core.navigation_driver.is_browser_running", return_value=True):
+            chrome_resp = client.get("/api/run?task=test&browser_mode=chrome")
+            self.assertEqual(chrome_resp.status_code, 200)
+            self.assertIn("chrome://inspect/#remote-debugging", chrome_resp.text)
+
+        firefox_resp = client.get("/api/run?task=test&browser_mode=firefox")
+        self.assertEqual(firefox_resp.status_code, 200)
+        self.assertIn("Google Chrome, Microsoft Edge, or Brave", firefox_resp.text)
+
+        safari_resp = client.get("/api/run?task=test&browser=safari")
+        self.assertEqual(safari_resp.status_code, 200)
+        self.assertIn("Google Chrome, Microsoft Edge, or Brave", safari_resp.text)
 
     def test_frontend_markdown_sanitization_and_chat_error_history(self):
         client = TestClient(build_server_app())

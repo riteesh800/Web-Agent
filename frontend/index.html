@@ -7,7 +7,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/static/styles/theme.css?v=9">
+    <link rel="stylesheet" href="/static/styles/theme.css?v=10">
     <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
 </head>
 <body>
@@ -28,7 +28,7 @@
                                 <h1>Web Agent</h1>
                                 <span class="brand-badge">Orchestrator</span>
                             </div>
-                            <p>Autonomous Edge Automation &amp; Multi-Engine AI</p>
+                            <p>Autonomous Browser Automation &amp; Multi-Engine AI</p>
                         </div>
                     </div>
 
@@ -38,7 +38,7 @@
                         <button type="button" class="nav-button active" id="tabBrowserController" onclick="switchApplicationView('browser')">
                             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/><path d="M8 4v5"/></svg>
                             <span>Browser Agent</span>
-                            <span class="nav-badge badge-edge">Edge</span>
+                            <span class="nav-badge badge-edge" id="navBrowserBadge">Browser</span>
                         </button>
                         <button type="button" class="nav-button" id="tabChatController" onclick="switchApplicationView('chat')">
                             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
@@ -49,9 +49,9 @@
                 </div>
 
                 <div class="status-pills">
-                    <div class="pill pill-edge" title="Microsoft Edge browser integration">
-                        <span class="status-dot dot-sky"></span>
-                        <span>Microsoft Edge</span>
+                    <div class="pill pill-edge" id="browserIdentityPill" title="Detected desktop browser integration">
+                        <span class="status-dot dot-sky" id="browserIdentityDot"></span>
+                        <span id="browserIdentityText">Chrome / Edge / Brave</span>
                     </div>
                     <div class="pill pill-multi" id="engineChainPill" title="Automatic multi-engine failover chain">
                         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
@@ -200,15 +200,37 @@
                 <!-- Primary Workspace Column -->
                 <div class="workspace-main-column">
                     <main id="viewBrowserSection" class="view-panel">
+                        <!-- Unsupported Browser Warning Banner -->
+                        <section class="card unsupported-browser-banner" id="unsupportedBrowserBanner" style="display:none;" role="alert">
+                            <div class="unsupported-browser-header">
+                                <span class="unsupported-browser-badge">
+                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+                                    <span>Browser Not Supported</span>
+                                </span>
+                                <span class="supported-browser-chips">
+                                    <span class="browser-chip">Google Chrome</span>
+                                    <span class="browser-chip">Microsoft Edge</span>
+                                    <span class="browser-chip">Brave</span>
+                                </span>
+                            </div>
+                            <h2 class="unsupported-browser-title" id="unsupportedBrowserTitle">We currently do not allow this browser</h2>
+                            <p class="unsupported-browser-desc" id="unsupportedBrowserMessage">
+                                We currently do not allow this browser for automation. Please switch to <strong>Google Chrome</strong>, <strong>Microsoft Edge</strong>, or <strong>Brave</strong> on a laptop or desktop computer.
+                            </p>
+                            <p class="unsupported-browser-note">
+                                You can still use the <strong>AI Chatbot</strong> tab in this browser, or open this link in Chrome or Edge to automate tabs.
+                            </p>
+                        </section>
+
                         <!-- Command Composer Card -->
                         <section class="card composer-card">
                             <div class="composer-header">
                                 <label for="taskDirectiveInputBox" class="panel-label">
                                     <span class="panel-label-title">Browsing &amp; Research Directive</span>
-                                    <span class="label-hint">Describe what Microsoft Edge should navigate, extract, or automate</span>
+                                    <span class="label-hint" id="composerBrowserHint">Describe your task — a new tab will open in your browser to run it</span>
                                 </label>
-                                <span class="shortcut-hint" title="Press Ctrl+Enter to execute">
-                                    <kbd>Ctrl</kbd> + <kbd>Enter</kbd> to run
+                                <span class="shortcut-hint" title="Press Enter to run (Shift+Enter for a new line)">
+                                    Press <kbd>Enter</kbd> to run &middot; <kbd>Shift</kbd>+<kbd>Enter</kbd> newline
                                 </span>
                             </div>
 
@@ -238,13 +260,13 @@
                             <!-- Execution Options & Controls -->
                             <div class="action-bar">
                                 <div class="action-options">
-                                    <label class="toggle-option" title="Runs Microsoft Edge in the background without opening a visible window">
+                                    <label class="toggle-option" title="Runs the browser in the background without opening a visible window">
                                         <input type="checkbox" id="backgroundModeCheckbox">
                                         <span>Background Execution (Silent Mode)</span>
                                     </label>
-                                    <label class="toggle-option toggle-option-accent" title="Runs inside your laptop's Microsoft Edge window so Gmail, Google, and other signed-in sites stay logged in">
+                                    <label class="toggle-option toggle-option-accent" title="Opens a new tab inside your open Chrome, Edge, or Brave browser so signed-in sites stay logged in">
                                         <input type="checkbox" id="useOpenBrowserCheckbox" checked onchange="onOpenBrowserModeChanged()">
-                                        <span>Use Open Edge Browser (Logged-In Sites)</span>
+                                        <span id="useOpenBrowserLabel">Use Open Browser (Logged-In Sites)</span>
                                     </label>
                                 </div>
                                 <div class="btn-group">
@@ -259,28 +281,47 @@
                                 </div>
                             </div>
 
-                            <!-- Open Edge Connection Banner -->
+                            <!-- Open Browser Connection & Permission Wizard Banner -->
                             <div id="openBrowserSetupNotice" class="open-browser-notice" style="display:none;">
                                 <div class="open-browser-notice-header">
-                                    <span class="open-browser-notice-title">
+                                    <span class="open-browser-notice-title" id="openBrowserNoticeTitle">
                                         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-                                        <span>Laptop Microsoft Edge Session (Authenticated Accounts)</span>
+                                        <span id="openBrowserTitleText">Browser Permission Setup (Step-by-Step)</span>
                                     </span>
                                     <div class="open-browser-status-group">
-                                        <span id="openBrowserStatusBadge" class="open-browser-status-badge status-pending">Checking Microsoft Edge...</span>
-                                        <button type="button" id="btnCopyEdgeInspect" class="btn btn-edge-setup" onclick="copyEdgeInspectUrl()" style="display:none;">Copy edge://inspect/#remote-debugging</button>
+                                        <span id="openBrowserStatusBadge" class="open-browser-status-badge status-pending">Checking browser...</span>
+                                        <button type="button" id="btnOpenBrowserInspect" class="btn btn-subtle" onclick="openBrowserInspectTab()" style="display:none;" title="Try opening the browser permission page directly">Open Setup Page</button>
+                                        <button type="button" id="btnCopyEdgeInspect" class="btn btn-edge-setup" onclick="copyEdgeInspectUrl()" style="display:none;">Copy Setup Link</button>
                                         <button type="button" class="btn btn-subtle" onclick="refreshOpenBrowserStatus()">
                                             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
                                             <span>Check</span>
                                         </button>
                                     </div>
                                 </div>
-                                <p id="openBrowserInstructions" class="open-browser-notice-text">
-                                    Connects to your active <strong>Microsoft Edge</strong> profile (preserving logged-in Gmail and workspace sessions).
-                                    Because Edge blocks direct navigation to internal <code>edge://</code> URLs:
-                                    click <strong>Copy</strong>, open a new tab (<code>Ctrl+T</code>), paste <code>edge://inspect/#remote-debugging</code> in the address bar,
-                                    enable <strong>Allow remote debugging for this browser instance</strong>, and confirm <strong>Allow</strong>.
-                                </p>
+
+                                <div id="cloudBridgeWarningBox" class="cloud-bridge-box" style="display:none;">
+                                    <div class="cloud-bridge-title">Cloud Deployment Notice (Local Browser Connector Required)</div>
+                                    <p class="cloud-bridge-text" id="cloudBridgeText">
+                                        You opened this website on a cloud URL. Because browsers block internet websites from directly controlling your other tabs, please start the Local Browser Connector on your laptop (<code>python bootstrap.py</code>) and click <strong>Allow</strong> if your browser asks for local network access.
+                                    </p>
+                                    <div class="cloud-bridge-actions">
+                                        <input type="text" id="localBridgeUrlInput" class="bridge-url-input" value="http://127.0.0.1:5000" aria-label="Local Connector URL" title="Local Connector URL">
+                                        <button type="button" class="btn btn-edge-setup" onclick="saveAndRecheckLocalBridge()">Connect Local Browser</button>
+                                        <button type="button" id="btnSwitchCloudBrowser" class="btn btn-subtle" onclick="enableCloudBrowserMode()" style="display:none;">Use Cloud Browser Instead</button>
+                                    </div>
+                                </div>
+
+                                <div id="openBrowserInstructions" class="open-browser-notice-text">
+                                    <div class="permission-warning-lead" id="permissionWarningLead">
+                                        To let this AI agent open a new tab and work in your browser, please grant this quick one-time permission:
+                                    </div>
+                                    <ol class="permission-steps-list" id="permissionStepsList">
+                                        <li>Click <strong>Copy Setup Link</strong> above to copy <code id="inspectUrlCode">chrome://inspect/#remote-debugging</code>.</li>
+                                        <li>Open a new tab (<code>Ctrl+T</code> on Windows or <code>Cmd+T</code> on Mac), paste the link in the address bar, and press <strong>Enter</strong>.</li>
+                                        <li>Turn ON <strong>&ldquo;Allow remote debugging for this browser instance&rdquo;</strong>.</li>
+                                        <li>Come back here, type your task above, and press <strong>Enter</strong> &mdash; click <strong>Allow</strong> when your browser asks for permission.</li>
+                                    </ol>
+                                </div>
                             </div>
                         </section>
 
@@ -308,7 +349,7 @@
                                 <div class="verification-info">
                                     <h3 class="verification-title">Security Check / CAPTCHA Detected</h3>
                                     <p class="verification-desc" id="verificationPromptMessage">
-                                        A verification challenge was detected. Please switch to your open <strong>Microsoft Edge</strong> window, complete the verification, and click <strong>Done</strong> below to continue.
+                                        A verification challenge was detected. Please switch to your open <strong>browser</strong> window, complete the verification, and click <strong>Done</strong> below to continue.
                                     </p>
                                 </div>
                                 <div class="verification-actions">
@@ -331,7 +372,7 @@
                                     <h3 class="verification-title">Field Not Found in Attached Document</h3>
                                     <p class="missing-info-fields" id="missingInfoFieldsText" style="display:none;"></p>
                                     <p class="verification-desc" id="missingInfoPromptMessage">
-                                        I don't know this information. Please enter it there in <strong>Microsoft Edge</strong> and press <strong>Continue</strong> — I will continue my work.
+                                        I don't know this information. Please enter it there in <strong>your browser</strong> and press <strong>Continue</strong> — I will continue my work.
                                     </p>
                                 </div>
                                 <div class="verification-actions">
@@ -457,6 +498,6 @@
     </div>
 
     <div id="toastContainer" class="toast-container" aria-live="polite"></div>
-    <script src="/static/scripts/orchestrator_ui.js?v=9"></script>
+    <script src="/static/scripts/orchestrator_ui.js?v=10"></script>
 </body>
 </html>

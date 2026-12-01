@@ -71,7 +71,7 @@ BROWSER_SPEED_DIRECTIVES = (
     "select the requested Gmail account (or logged-in account), AND complete any follow-up OAuth consent / 'Continue' / 'Allow' / 'Confirm' buttons "
     "inside the popup, then wait ~1.5s and `switch_tab(main_tab)` to verify the main site is actually logged in.\n"
     "   - If a task asks to switch to a specific Gmail account (e.g. on Google Forms/Workspace), verify that exact email is active before submitting.\n"
-    "   - If Google Sign-In shows 'Couldn't sign you in' / 'This browser or app may not be secure', report that Open Edge mode with remote debugging is required.\n\n"
+    "   - If Google Sign-In shows 'Couldn't sign you in' / 'This browser or app may not be secure', report that Open Browser mode with remote debugging enabled is required.\n\n"
     "5. PROXIMITY, BUDGET MATH & VISUAL / SEAT-MAP SELECTION:\n"
     "   - NEAREST PLACE: If the user asks for the nearest venue/mall/store/branch to a mentioned place, check location/area filters on the site, "
     "and if distances aren't shown, open a quick search/maps check in another tab (`new_tab(...)`, then `switch_tab(main_tab)` back) to verify the closest venue before choosing.\n"
@@ -88,8 +88,8 @@ BROWSER_SPEED_DIRECTIVES = (
     "is visibly loaded. NEVER submit actual payment or card/UPI PINs — immediately call `finish(..., success=True)` with verified details (account, venue, item/show, seats, total price, URL).\n"
     "   - HUMAN VERIFICATION RULE: Call `pause_for_human_verification` ONLY for actual human-only blockers (CAPTCHA, reCAPTCHA, Cloudflare, 2FA/phone prompt, or OTP) — "
     "NEVER call it just because an OAuth popup opened in another tab.\n\n"
-    "7. ATTACHED EDGE TAB SAFETY & REPORTING:\n"
-    "   - Never close or navigate away from the Web Agent UI tab (`127.0.0.1:5000` / `localhost:5000`).\n"
+    "7. ATTACHED BROWSER TAB SAFETY & REPORTING:\n"
+    "   - Never close or navigate away from the Web Agent UI tab (`127.0.0.1:5000` / `localhost:5000` / deployed Web Agent UI).\n"
     "   - Conclude with a concise, verified Markdown summary matching everything actually observed."
 )
 
@@ -246,7 +246,7 @@ def build_verification_controller(
             "Pause execution for human verification ONLY when an actual human-only challenge blocks progress "
             "(anti-bot CAPTCHA, reCAPTCHA, hCaptcha, Cloudflare Turnstile, 2FA/phone prompt, OTP, or security block). "
             "Do NOT call this merely because a Google/SSO login popup opened in another tab — check list_tabs() first. "
-            "Alerts the user in the frontend UI to complete the verification in Microsoft Edge."
+            "Alerts the user in the frontend UI to complete the verification in their browser (Google Chrome, Microsoft Edge, or Brave)."
         )
     )
     async def pause_for_human_verification(reason: str = "CAPTCHA or security challenge detected") -> str:
@@ -297,10 +297,113 @@ def build_verification_controller(
     return controller
 
 
-@functools.lru_cache(maxsize=1)
-def _find_edge_executable() -> str:
-    """Locate the installed Microsoft Edge binary. Raises RuntimeError if not found to strictly enforce Edge."""
-    candidates = []
+SUPPORTED_BROWSER_SPECS: Dict[str, Dict[str, str]] = {
+    "edge": {
+        "id": "edge",
+        "label": "Microsoft Edge",
+        "short_label": "Edge",
+        "inspect_url": "edge://inspect/#remote-debugging",
+    },
+    "chrome": {
+        "id": "chrome",
+        "label": "Google Chrome",
+        "short_label": "Chrome",
+        "inspect_url": "chrome://inspect/#remote-debugging",
+    },
+    "brave": {
+        "id": "brave",
+        "label": "Brave",
+        "short_label": "Brave",
+        "inspect_url": "brave://inspect/#remote-debugging",
+    },
+}
+
+UNSUPPORTED_BROWSER_LABELS: Dict[str, str] = {
+    "firefox": "Mozilla Firefox",
+    "mozilla": "Mozilla Firefox",
+    "safari": "Safari",
+    "samsung": "Samsung Internet",
+    "samsung_internet": "Samsung Internet",
+    "samsungbrowser": "Samsung Internet",
+    "opera": "Opera",
+    "vivaldi": "Vivaldi",
+    "mobile": "Mobile Browser",
+    "unsupported": "this browser",
+    "other": "this browser",
+}
+
+_LAST_INSPECT_OPEN_MAP: Dict[str, float] = {}
+
+
+def _match_unsupported_browser_label(cleaned: str) -> Optional[str]:
+    if not cleaned:
+        return None
+    for token, label in UNSUPPORTED_BROWSER_LABELS.items():
+        if token in cleaned:
+            return label
+    return None
+
+
+def resolve_browser_id(browser_hint: Optional[str]) -> Optional[str]:
+    """Normalize a requested browser identifier to 'chrome', 'edge', 'brave', or None (auto-detect).
+
+    Raises ValueError with user-friendly guidance if an unsupported browser (Firefox, Safari,
+    Samsung Internet, Opera, etc.) is explicitly requested.
+    """
+    cleaned = (browser_hint or "").strip().lower()
+    if not cleaned or cleaned in {"auto", "attached", "open", "open_browser", "isolated", "cloud"}:
+        return None
+    if any(tok in cleaned for tok in ("edge", "msedge")):
+        return "edge"
+    if any(tok in cleaned for tok in ("chrome", "chromium")):
+        return "chrome"
+    if "brave" in cleaned:
+        return "brave"
+    unsupported_label = _match_unsupported_browser_label(cleaned)
+    if unsupported_label:
+        raise ValueError(
+            f"We currently do not allow {unsupported_label} for browser automation. "
+            "Please switch to Google Chrome, Microsoft Edge, or Brave."
+        )
+    raise ValueError(
+        f"Browser '{browser_hint}' is currently not supported. "
+        "Please switch to Google Chrome, Microsoft Edge, or Brave."
+    )
+
+
+def get_browser_spec(browser_id: Optional[str]) -> Dict[str, str]:
+    resolved = resolve_browser_id(browser_id) or "edge"
+    return SUPPORTED_BROWSER_SPECS[resolved]
+
+
+def _find_chrome_candidates() -> list[Path]:
+    candidates: list[Path] = []
+    if sys.platform == "win32":
+        for env_var in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"):
+            base_dir = os.environ.get(env_var)
+            if base_dir:
+                for channel in ("Chrome", "Chrome Beta", "Chrome Dev", "Chrome SxS"):
+                    candidates.append(Path(base_dir) / "Google" / channel / "Application" / "chrome.exe")
+        for cmd_name in ("chrome", "google-chrome"):
+            found = shutil.which(cmd_name)
+            if found:
+                candidates.append(Path(found))
+    elif sys.platform == "darwin":
+        candidates.extend([
+            Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+            Path.home() / "Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            Path("/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary"),
+        ])
+    else:
+        for name in ("google-chrome-stable", "google-chrome", "google-chrome-beta", "chromium", "chromium-browser"):
+            found = shutil.which(name)
+            if found:
+                candidates.append(Path(found))
+    return candidates
+
+
+def _find_edge_candidates() -> list[Path]:
+    candidates: list[Path] = []
     if sys.platform == "win32":
         for env_var in ("PROGRAMFILES(X86)", "PROGRAMFILES", "LOCALAPPDATA"):
             base_dir = os.environ.get(env_var)
@@ -310,33 +413,101 @@ def _find_edge_executable() -> str:
         if which_edge:
             candidates.append(Path(which_edge))
     elif sys.platform == "darwin":
-        candidates = [
+        candidates.extend([
             Path("/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"),
             Path.home() / "Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-        ]
+        ])
     else:
-        candidates = [
-            Path(found)
-            for name in ("microsoft-edge-stable", "microsoft-edge")
-            if (found := shutil.which(name))
-        ]
+        for name in ("microsoft-edge-stable", "microsoft-edge"):
+            found = shutil.which(name)
+            if found:
+                candidates.append(Path(found))
+    return candidates
 
-    for candidate in candidates:
-        if candidate.is_file():
-            return str(candidate)
+
+def _find_brave_candidates() -> list[Path]:
+    candidates: list[Path] = []
+    if sys.platform == "win32":
+        for env_var in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"):
+            base_dir = os.environ.get(env_var)
+            if base_dir:
+                candidates.append(Path(base_dir) / "BraveSoftware" / "Brave-Browser" / "Application" / "brave.exe")
+        for cmd_name in ("brave", "brave-browser"):
+            found = shutil.which(cmd_name)
+            if found:
+                candidates.append(Path(found))
+    elif sys.platform == "darwin":
+        candidates.extend([
+            Path("/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"),
+            Path.home() / "Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+        ])
+    else:
+        for name in ("brave-browser-stable", "brave-browser", "brave"):
+            found = shutil.which(name)
+            if found:
+                candidates.append(Path(found))
+    return candidates
+
+
+def find_browser_executable(browser_id: Optional[str] = None) -> str:
+    """Locate an installed Chromium-family browser binary (Chrome, Edge, or Brave)."""
+    resolved = resolve_browser_id(browser_id)
+    order = [resolved] if resolved else ["edge", "chrome", "brave"]
+    for fallback in ("edge", "chrome", "brave"):
+        if fallback not in order:
+            order.append(fallback)
+
+    candidate_fn_map = {
+        "edge": _find_edge_candidates,
+        "chrome": _find_chrome_candidates,
+        "brave": _find_brave_candidates,
+    }
+    for bid in order:
+        for candidate in candidate_fn_map[bid]():
+            if candidate.is_file():
+                return str(candidate)
 
     raise RuntimeError(
-        "Microsoft Edge executable was not found. This project is strictly configured to use Microsoft Edge only. "
-        "Please ensure Microsoft Edge is installed."
+        "No supported desktop browser (Google Chrome, Microsoft Edge, or Brave) was found on this machine. "
+        "Please install Google Chrome, Microsoft Edge, or Brave."
+    )
+
+
+def list_installed_browsers() -> list[str]:
+    """Return IDs of supported desktop browsers currently installed on this machine."""
+    installed = []
+    for bid, fn in (
+        ("chrome", _find_chrome_candidates),
+        ("edge", _find_edge_candidates),
+        ("brave", _find_brave_candidates),
+    ):
+        if any(c.is_file() for c in fn()):
+            installed.append(bid)
+    return installed
+
+
+@functools.lru_cache(maxsize=1)
+def _find_edge_executable() -> str:
+    """Locate the installed Microsoft Edge binary."""
+    for candidate in _find_edge_candidates():
+        if candidate.is_file():
+            return str(candidate)
+    raise RuntimeError(
+        "Microsoft Edge executable was not found. Please ensure Microsoft Edge, Google Chrome, or Brave is installed."
     )
 
 
 def normalize_browser_mode(browser_mode: Optional[str]) -> str:
-    """Normalize requested browser session mode to 'attached' or 'isolated'. Strictly forbids Chrome."""
+    """Normalize requested browser session mode to 'attached', 'isolated', or 'cloud'."""
     cleaned = (browser_mode or "").strip().lower()
-    if "chrome" in cleaned:
-        raise ValueError("Google Chrome is strictly disallowed in this project. Only Microsoft Edge is supported.")
-    if cleaned in {"attached", "open", "open_browser", "edge"}:
+    if cleaned in {"", "isolated"}:
+        return "isolated"
+    if cleaned == "cloud":
+        return "cloud"
+    if cleaned in {"attached", "open", "open_browser", "auto"}:
+        return "attached"
+    resolved = resolve_browser_id(cleaned)
+    if resolved in SUPPORTED_BROWSER_SPECS:
         return "attached"
     return "isolated"
 
@@ -360,11 +531,58 @@ def get_edge_user_data_dirs() -> list[Path]:
     return dirs
 
 
-def find_edge_devtools_endpoint() -> Optional[Tuple[int, Optional[str], Path]]:
-    """Find live Microsoft Edge DevTools endpoint (port, ws_path, user_data_dir) if remote debugging is active."""
+def get_chrome_user_data_dirs() -> list[Path]:
+    """Locate Google Chrome user-data directories across platforms."""
+    dirs = []
+    if sys.platform == "win32":
+        local_app_data = os.environ.get("LOCALAPPDATA")
+        if local_app_data:
+            base = Path(local_app_data) / "Google"
+            for variant in ("Chrome", "Chrome Beta", "Chrome Dev", "Chrome SxS"):
+                dirs.append(base / variant / "User Data")
+            dirs.append(Path(local_app_data) / "Chromium" / "User Data")
+    elif sys.platform == "darwin":
+        app_support = Path.home() / "Library" / "Application Support" / "Google"
+        dirs.append(app_support / "Chrome")
+        dirs.append(app_support / "Chrome Canary")
+    else:
+        dirs.append(Path.home() / ".config" / "google-chrome")
+        dirs.append(Path.home() / ".config" / "google-chrome-beta")
+        dirs.append(Path.home() / ".config" / "chromium")
+        dirs.append(Path.home() / ".config" / "chromium-browser")
+        dirs.append(Path.home() / ".var" / "app" / "com.google.Chrome" / "config" / "google-chrome")
+    return dirs
+
+
+def get_brave_user_data_dirs() -> list[Path]:
+    """Locate Brave user-data directories across platforms."""
+    dirs = []
+    if sys.platform == "win32":
+        local_app_data = os.environ.get("LOCALAPPDATA")
+        if local_app_data:
+            dirs.append(Path(local_app_data) / "BraveSoftware" / "Brave-Browser" / "User Data")
+    elif sys.platform == "darwin":
+        dirs.append(Path.home() / "Library" / "Application Support" / "BraveSoftware" / "Brave-Browser")
+    else:
+        dirs.append(Path.home() / ".config" / "BraveSoftware" / "Brave-Browser")
+        dirs.append(Path.home() / ".var" / "app" / "com.brave.Browser" / "config" / "BraveSoftware" / "Brave-Browser")
+    return dirs
+
+
+def get_browser_user_data_dirs(browser_id: str) -> list[Path]:
+    resolved = resolve_browser_id(browser_id) or "edge"
+    if resolved == "edge":
+        return get_edge_user_data_dirs()
+    if resolved == "chrome":
+        return get_chrome_user_data_dirs()
+    return get_brave_user_data_dirs()
+
+
+def _find_devtools_endpoint_in_dirs(dirs: list[Path]) -> Optional[Tuple[int, Optional[str], Path]]:
+    """Find live Chromium DevTools endpoint (port, ws_path, user_data_dir) across candidate user-data dirs."""
     import socket
 
-    for base in get_edge_user_data_dirs():
+    for base in dirs:
         port_file = base / "DevToolsActivePort"
         if not port_file.is_file():
             continue
@@ -379,10 +597,45 @@ def find_edge_devtools_endpoint() -> Optional[Tuple[int, Optional[str], Path]]:
     return None
 
 
+def find_edge_devtools_endpoint() -> Optional[Tuple[int, Optional[str], Path]]:
+    """Find live Microsoft Edge DevTools endpoint (port, ws_path, user_data_dir) if remote debugging is active."""
+    return _find_devtools_endpoint_in_dirs(get_edge_user_data_dirs())
+
+
+def find_browser_devtools_endpoint(browser_id: Optional[str] = None) -> Optional[Tuple[int, Optional[str], Path, str]]:
+    """Find live DevTools endpoint for a specific browser ('chrome'|'edge'|'brave') or any supported browser."""
+    resolved = resolve_browser_id(browser_id)
+    if resolved == "edge":
+        ep = find_edge_devtools_endpoint()
+        return (ep[0], ep[1], ep[2], "edge") if ep is not None else None
+    if resolved in {"chrome", "brave"}:
+        ep = _find_devtools_endpoint_in_dirs(get_browser_user_data_dirs(resolved))
+        return (ep[0], ep[1], ep[2], resolved) if ep is not None else None
+
+    edge_ep = find_edge_devtools_endpoint()
+    if edge_ep is not None:
+        return edge_ep[0], edge_ep[1], edge_ep[2], "edge"
+    for candidate in ("chrome", "brave"):
+        ep = _find_devtools_endpoint_in_dirs(get_browser_user_data_dirs(candidate))
+        if ep is not None:
+            return ep[0], ep[1], ep[2], candidate
+    return None
+
+
 def find_edge_devtools_port() -> Optional[int]:
     """Find the live DevTools port for Microsoft Edge if remote debugging is active."""
     endpoint = find_edge_devtools_endpoint()
     return endpoint[0] if endpoint is not None else None
+
+
+def find_browser_devtools_port(browser_id: Optional[str] = None) -> Optional[int]:
+    """Find the live DevTools port for the requested (or any supported) browser."""
+    if browser_id is None or resolve_browser_id(browser_id) == "edge":
+        edge_port = find_edge_devtools_port()
+        if edge_port is not None or (browser_id is not None and resolve_browser_id(browser_id) == "edge"):
+            return edge_port
+    ep = find_browser_devtools_endpoint(browser_id)
+    return ep[0] if ep is not None else None
 
 
 def resolve_edge_cdp_url(port: int, endpoint: Optional[Tuple[int, Optional[str], Path]] = None) -> str:
@@ -394,17 +647,32 @@ def resolve_edge_cdp_url(port: int, endpoint: Optional[Tuple[int, Optional[str],
     return f"http://127.0.0.1:{port}"
 
 
+def resolve_browser_cdp_url(
+    port: int,
+    browser_id: Optional[str] = None,
+    endpoint: Optional[Tuple[int, Optional[str], Path, str]] = None,
+) -> str:
+    """Resolve the WebSocket CDP URL for Chrome, Edge, or Brave."""
+    if browser_id == "edge" and endpoint is None:
+        return resolve_edge_cdp_url(port)
+    if endpoint is None:
+        endpoint = find_browser_devtools_endpoint(browser_id)
+    if endpoint is not None and endpoint[0] == port and endpoint[1]:
+        return f"ws://127.0.0.1:{port}{endpoint[1]}"
+    return f"http://127.0.0.1:{port}"
+
+
 def _read_edge_local_state(base: Path) -> Dict[str, Any]:
-    """Read Microsoft Edge Local State JSON safely."""
+    """Read browser Local State JSON safely."""
     try:
         return json.loads((base / "Local State").read_text(encoding="utf-8", errors="replace"))
     except (OSError, ValueError, TypeError):
         return {}
 
 
-def get_edge_last_used_profile() -> Optional[str]:
-    """Return the last active profile directory name (e.g. 'Default' or 'Profile 1') for Microsoft Edge."""
-    for base in get_edge_user_data_dirs():
+def get_browser_last_used_profile(browser_id: str = "edge") -> Optional[str]:
+    """Return the last active profile directory name (e.g. 'Default' or 'Profile 1') for a browser."""
+    for base in get_browser_user_data_dirs(browser_id):
         if not base.exists():
             continue
         state = _read_edge_local_state(base)
@@ -416,10 +684,15 @@ def get_edge_last_used_profile() -> Optional[str]:
     return None
 
 
-def has_edge_remote_debugging_toggle() -> Optional[bool]:
-    """Check whether Edge Local State records remote debugging user-enabled as True or False."""
+def get_edge_last_used_profile() -> Optional[str]:
+    """Return the last active profile directory name (e.g. 'Default' or 'Profile 1') for Microsoft Edge."""
+    return get_browser_last_used_profile("edge")
+
+
+def has_browser_remote_debugging_toggle(browser_id: str = "edge") -> Optional[bool]:
+    """Check whether Local State records remote debugging user-enabled as True or False."""
     seen: Optional[bool] = None
-    for base in get_edge_user_data_dirs():
+    for base in get_browser_user_data_dirs(browser_id):
         if not base.exists():
             continue
         state = _read_edge_local_state(base)
@@ -431,33 +704,71 @@ def has_edge_remote_debugging_toggle() -> Optional[bool]:
     return seen
 
 
-def is_edge_running() -> bool:
-    """Best-effort check whether Microsoft Edge is currently running."""
+def has_edge_remote_debugging_toggle() -> Optional[bool]:
+    """Check whether Edge Local State records remote debugging user-enabled as True or False."""
+    return has_browser_remote_debugging_toggle("edge")
+
+
+def is_browser_running(browser_id: str = "edge") -> bool:
+    """Best-effort check whether Chrome, Edge, or Brave is currently running."""
+    resolved = resolve_browser_id(browser_id) or "edge"
+    win_img = {"edge": "msedge.exe", "chrome": "chrome.exe", "brave": "brave.exe"}[resolved]
+    mac_proc = {"edge": "Microsoft Edge", "chrome": "Google Chrome", "brave": "Brave Browser"}[resolved]
+    linux_proc = {"edge": "microsoft-edge", "chrome": "chrome", "brave": "brave"}[resolved]
     try:
         if sys.platform == "win32":
             out = subprocess.check_output(
-                ["tasklist", "/FI", "IMAGENAME eq msedge.exe"],
+                ["tasklist", "/FI", f"IMAGENAME eq {win_img}"],
                 text=True,
                 errors="replace",
                 timeout=5,
             )
-            return "msedge.exe" in out.lower()
+            return win_img in out.lower()
         elif sys.platform == "darwin":
             proc = subprocess.run(
-                ["pgrep", "-f", "Microsoft Edge"],
+                ["pgrep", "-f", mac_proc],
                 capture_output=True,
                 timeout=5,
             )
             return proc.returncode == 0
         else:
             proc = subprocess.run(
-                ["pgrep", "-f", "microsoft-edge"],
+                ["pgrep", "-f", linux_proc],
                 capture_output=True,
                 timeout=5,
             )
             return proc.returncode == 0
     except Exception:
         return False
+
+
+def is_edge_running() -> bool:
+    """Best-effort check whether Microsoft Edge is currently running."""
+    return is_browser_running("edge")
+
+
+def launch_user_browser(browser_id: str = "edge", target_url: Optional[str] = None) -> bool:
+    """Launch or open a tab in the user's real browser (Chrome, Edge, or Brave; never a temp isolated profile)."""
+    resolved = resolve_browser_id(browser_id) or "edge"
+    if resolved == "edge":
+        return launch_user_edge(target_url) if target_url is not None else launch_user_edge()
+    executable = find_browser_executable(resolved)
+    cmd = [executable]
+    profile_dir = get_browser_last_used_profile(resolved)
+    if profile_dir:
+        cmd.append(f"--profile-directory={profile_dir}")
+    if target_url:
+        cmd.append(target_url)
+
+    creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    subprocess.Popen(
+        cmd,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        creationflags=creationflags,
+    )
+    return True
 
 
 def launch_user_edge(target_url: Optional[str] = None) -> bool:
@@ -481,6 +792,22 @@ def launch_user_edge(target_url: Optional[str] = None) -> bool:
     return True
 
 
+def open_browser_inspect_page(browser_id: str = "edge", force: bool = False) -> bool:
+    """Open <scheme>://inspect/#remote-debugging in the user's Chrome, Edge, or Brave browser."""
+    resolved = resolve_browser_id(browser_id) or "edge"
+    if resolved == "edge":
+        return open_edge_inspect_page(force=force)
+    now = time.monotonic()
+    last_ts = _LAST_INSPECT_OPEN_MAP.get(resolved, 0.0)
+    if not force and (now - last_ts) < _INSPECT_OPEN_COOLDOWN_S:
+        return False
+    inspect_url = SUPPORTED_BROWSER_SPECS[resolved]["inspect_url"]
+    launched = launch_user_browser(resolved, inspect_url)
+    if launched:
+        _LAST_INSPECT_OPEN_MAP[resolved] = now
+    return launched
+
+
 def open_edge_inspect_page(force: bool = False) -> bool:
     """Open edge://inspect/#remote-debugging in the user's laptop Microsoft Edge."""
     global _LAST_INSPECT_OPEN_TS
@@ -491,6 +818,74 @@ def open_edge_inspect_page(force: bool = False) -> bool:
     if launched:
         _LAST_INSPECT_OPEN_TS = now
     return launched
+
+
+async def ensure_browser_debugging_ready(
+    browser_id: Optional[str] = None,
+    on_status: Optional[Callable[[str], None]] = None,
+    stop_event: Optional[asyncio.Event] = None,
+    wait_timeout: float = 10.0,
+) -> Tuple[str, int]:
+    """Ensure the requested (or any supported) Chromium browser has remote debugging active."""
+    resolved = resolve_browser_id(browser_id)
+    if resolved == "edge":
+        port = await ensure_edge_debugging_ready(on_status=on_status, stop_event=stop_event, wait_timeout=wait_timeout)
+        return "edge", port
+
+    if resolved is None:
+        edge_port = find_edge_devtools_port()
+        if edge_port is not None:
+            return "edge", edge_port
+        ep = find_browser_devtools_endpoint(None)
+        if ep is not None:
+            return ep[3], ep[0]
+        for candidate in ("chrome", "edge", "brave"):
+            if has_browser_remote_debugging_toggle(candidate) is True and not is_browser_running(candidate):
+                resolved = candidate
+                break
+        if resolved is None:
+            port = await ensure_edge_debugging_ready(on_status=on_status, stop_event=stop_event, wait_timeout=wait_timeout)
+            return "edge", port
+
+    spec = SUPPORTED_BROWSER_SPECS[resolved]
+    existing_port = find_browser_devtools_port(resolved)
+    if existing_port is not None:
+        return resolved, existing_port
+
+    def _emit(msg: str):
+        if on_status:
+            try:
+                on_status(msg)
+            except Exception:
+                pass
+
+    async def _poll_for_port(timeout_s: float) -> Optional[int]:
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            if stop_event is not None and stop_event.is_set():
+                raise asyncio.CancelledError()
+            found = find_browser_devtools_port(resolved)
+            if found is not None:
+                return found
+            await asyncio.sleep(0.35)
+        return find_browser_devtools_port(resolved)
+
+    if stop_event is not None and stop_event.is_set():
+        raise asyncio.CancelledError()
+
+    if not is_browser_running(resolved):
+        _emit(f"Launching your {spec['label']} browser...")
+        await asyncio.to_thread(launch_user_browser, resolved)
+        if has_browser_remote_debugging_toggle(resolved) is True:
+            boot_port = await _poll_for_port(wait_timeout)
+            if boot_port is not None:
+                return resolved, boot_port
+
+    raise RuntimeError(
+        f"remote-debugging-setup: DevToolsActivePort not found for {spec['label']}. "
+        f"Open {spec['inspect_url']} in {spec['label']} and tick "
+        "'Allow remote debugging for this browser instance'."
+    )
 
 
 async def ensure_edge_debugging_ready(
@@ -539,37 +934,137 @@ async def ensure_edge_debugging_ready(
     )
 
 
-def detect_open_browser_debugging() -> Dict[str, Any]:
-    """Check whether Microsoft Edge currently has remote debugging enabled."""
+def detect_open_browser_debugging(target_browser: Optional[str] = None) -> Dict[str, Any]:
+    """Check whether the requested browser (or Chrome/Edge/Brave) currently has remote debugging enabled."""
+    is_serverless = bool(os.getenv("VERCEL") or os.getenv("AWS_LAMBDA_FUNCTION_NAME"))
+    cloud_browser_available = bool(os.getenv("BROWSER_USE_API_KEY", "").strip())
+
+    if target_browser:
+        try:
+            resolved = resolve_browser_id(target_browser)
+        except ValueError as unsupported_err:
+            cleaned = (target_browser or "").strip().lower()
+            friendly = _match_unsupported_browser_label(cleaned) or target_browser
+            return {
+                "ready": False,
+                "supported": False,
+                "browser": friendly,
+                "browser_id": cleaned or "unsupported",
+                "browsers": [],
+                "inspect_url": None,
+                "port": None,
+                "dirs": [],
+                "browser_running": False,
+                "edge_running": False,
+                "toggle_enabled": None,
+                "ambiguous": False,
+                "is_serverless": is_serverless,
+                "cloud_browser_available": cloud_browser_available,
+                "message": str(unsupported_err),
+            }
+    else:
+        resolved = None
+
     try:
-        live_port = find_edge_devtools_port()
-        edge_dirs = [str(d) for d in get_edge_user_data_dirs() if d.exists()]
+        if resolved is not None:
+            spec = SUPPORTED_BROWSER_SPECS[resolved]
+            live_port = find_browser_devtools_port(resolved)
+            dirs = [str(d) for d in get_browser_user_data_dirs(resolved) if d.exists()]
+            running = is_browser_running(resolved)
+            toggle = has_browser_remote_debugging_toggle(resolved)
+            return {
+                "ready": live_port is not None,
+                "supported": True,
+                "browser": spec["label"],
+                "browser_id": resolved,
+                "browsers": [spec["label"]] if live_port is not None else [],
+                "inspect_url": spec["inspect_url"],
+                "port": live_port,
+                "dirs": dirs,
+                "browser_running": running,
+                "edge_running": running if resolved == "edge" else is_edge_running(),
+                "toggle_enabled": toggle,
+                "ambiguous": False,
+                "installed_browsers": list_installed_browsers(),
+                "is_serverless": is_serverless,
+                "cloud_browser_available": cloud_browser_available,
+            }
+
+        ready_labels: list[str] = []
+        ready_ids: list[str] = []
+        first_port: Optional[int] = None
+        all_dirs: list[str] = []
+        for bid in ("edge", "chrome", "brave"):
+            ep = find_browser_devtools_endpoint(bid)
+            all_dirs.extend(str(d) for d in get_browser_user_data_dirs(bid) if d.exists())
+            if ep is not None:
+                ready_ids.append(bid)
+                ready_labels.append(SUPPORTED_BROWSER_SPECS[bid]["label"])
+                if first_port is None:
+                    first_port = ep[0]
+
+        primary_id = ready_ids[0] if ready_ids else "edge"
+        primary_spec = SUPPORTED_BROWSER_SPECS[primary_id]
         return {
-            "ready": live_port is not None,
-            "browser": "Microsoft Edge",
-            "browsers": ["Microsoft Edge"] if live_port is not None else [],
-            "port": live_port,
-            "dirs": edge_dirs,
+            "ready": len(ready_labels) > 0,
+            "supported": True,
+            "browser": primary_spec["label"],
+            "browser_id": primary_id,
+            "browsers": ready_labels,
+            "inspect_url": primary_spec["inspect_url"],
+            "port": first_port,
+            "dirs": all_dirs,
+            "browser_running": is_browser_running(primary_id),
             "edge_running": is_edge_running(),
-            "toggle_enabled": has_edge_remote_debugging_toggle(),
+            "toggle_enabled": has_browser_remote_debugging_toggle(primary_id),
+            "ambiguous": False,
+            "installed_browsers": list_installed_browsers(),
+            "is_serverless": is_serverless,
+            "cloud_browser_available": cloud_browser_available,
         }
     except Exception as exc:
         return {
             "ready": False,
+            "supported": True,
             "browser": "Microsoft Edge",
+            "browser_id": "edge",
             "browsers": [],
+            "inspect_url": "edge://inspect/#remote-debugging",
             "port": None,
             "dirs": [],
+            "browser_running": False,
             "edge_running": False,
             "toggle_enabled": None,
+            "ambiguous": False,
+            "is_serverless": is_serverless,
+            "cloud_browser_available": cloud_browser_available,
             "error": str(exc),
         }
 
 
-def format_browser_connection_guidance(error: Any) -> Optional[str]:
-    """Translate browser attachment errors into clear Microsoft Edge instructions."""
+def _infer_browser_spec_from_text(raw: str, target_browser: Optional[str] = None) -> Dict[str, str]:
+    lower = (raw or "").lower()
+    if "brave://inspect" in lower or "for brave" in lower or "in brave" in lower:
+        return SUPPORTED_BROWSER_SPECS["brave"]
+    if "chrome://inspect" in lower or "google chrome" in lower:
+        return SUPPORTED_BROWSER_SPECS["chrome"]
+    if "edge://inspect" in lower or "microsoft edge" in lower:
+        return SUPPORTED_BROWSER_SPECS["edge"]
+    if target_browser:
+        try:
+            return get_browser_spec(target_browser)
+        except ValueError:
+            pass
+    return SUPPORTED_BROWSER_SPECS["edge"]
+
+
+def format_browser_connection_guidance(error: Any, target_browser: Optional[str] = None) -> Optional[str]:
+    """Translate browser attachment errors into simple, browser-specific step-by-step instructions."""
     raw = str(error or "")
     lower = raw.lower()
+    spec = _infer_browser_spec_from_text(raw, target_browser=target_browser)
+    label = spec["label"]
+    inspect_url = spec["inspect_url"]
 
     if any(
         token in lower
@@ -578,14 +1073,15 @@ def format_browser_connection_guidance(error: Any) -> Optional[str]:
             "devtoolsactiveport not found",
             "not live yet",
             "edge remote debugging is not enabled",
+            "remote debugging is not enabled",
         )
     ):
         return (
-            "Microsoft Edge remote debugging is not enabled yet (one-time setup; Edge blocks apps from toggling it automatically):\n"
-            "1. Open a new tab in your Microsoft Edge (Ctrl+T).\n"
-            "2. Paste  edge://inspect/#remote-debugging  into the address bar and press Enter (use the '📋 Copy' button above).\n"
-            "3. Tick 'Allow remote debugging for this browser instance'.\n"
-            "4. Come back here, click '▶ Run Task', and click 'Allow' on Microsoft Edge's permission prompt."
+            f"{label} needs a quick one-time permission before the agent can open a new tab:\n"
+            f"1. Open a new tab in {label} (Ctrl+T on Windows, Cmd+T on Mac).\n"
+            f"2. Paste  {inspect_url}  into the address bar and press Enter.\n"
+            f"3. Tick 'Allow remote debugging for this browser instance'.\n"
+            f"4. Come back here, press Enter (or click 'Run Task'), and click 'Allow' on {label}'s permission popup."
         )
 
     if any(
@@ -599,14 +1095,14 @@ def format_browser_connection_guidance(error: Any) -> Optional[str]:
         )
     ):
         return (
-            "Microsoft Edge did not approve the remote debugging connection (the 'Allow remote debugging?' prompt was dismissed, denied, or timed out). "
-            "Run the task again and click 'Allow' when Microsoft Edge asks."
+            f"{label} did not approve the remote debugging connection (the 'Allow remote debugging?' prompt was dismissed, denied, or timed out). "
+            f"Run the task again and click 'Allow' when {label} asks."
         )
 
-    if "edge-not-running" in lower or "no running microsoft edge" in lower:
+    if "edge-not-running" in lower or "no running microsoft edge" in lower or "chrome-not-running" in lower:
         return (
-            "No running Microsoft Edge window with active remote debugging was found to attach to. "
-            "Open Microsoft Edge normally, enable remote debugging at edge://inspect/#remote-debugging, and run the task again."
+            f"No running {label} window with active remote debugging was found to attach to. "
+            f"Open {label} normally, enable remote debugging at {inspect_url}, and run the task again."
         )
 
     return None
@@ -633,11 +1129,15 @@ def _is_ui_or_inspect_tab_url(tab_url: str, ui_netloc: Optional[str] = None) -> 
     if _is_ui_tab_url(tab_url, ui_netloc=ui_netloc):
         return True
     lower = (tab_url or "").strip().lower()
-    return lower.startswith(("devtools://", "edge://inspect", "chrome://inspect"))
+    return lower.startswith(("devtools://", "edge://inspect", "chrome://inspect", "brave://inspect"))
 
 
-async def ensure_attached_working_tab(browser_session: Any, ui_netloc: Optional[str] = None) -> None:
-    """Ensure an attached Edge Browser session works in a dedicated visible tab, never hijacking the Web Agent UI tab."""
+async def ensure_attached_working_tab(
+    browser_session: Any,
+    ui_netloc: Optional[str] = None,
+    always_new_tab: bool = False,
+) -> None:
+    """Ensure an attached browser session works in a dedicated visible new tab, never hijacking the UI tab."""
     if getattr(browser_session, "kind", None) != "cdp":
         return
     start_fn = getattr(browser_session, "start", None)
@@ -653,20 +1153,18 @@ async def ensure_attached_working_tab(browser_session: Any, ui_netloc: Optional[
     try:
         current = await asyncio.to_thread(_daemon_request, daemon_name, {"meta": "current_tab"}, 5.0)
     except Exception:
-        return
+        current = {}
 
     current_id = current.get("targetId") if isinstance(current, dict) else None
     current_url = (current.get("url") or "") if isinstance(current, dict) else ""
 
-    if current_id and not _is_ui_or_inspect_tab_url(current_url, ui_netloc=ui_netloc):
+    if not always_new_tab and current_id and not _is_ui_or_inspect_tab_url(current_url, ui_netloc=ui_netloc):
         try:
             await asyncio.to_thread(_daemon_cdp, daemon_name, "Target.activateTarget", None, targetId=current_id)
         except Exception:
             pass
         return
 
-    # _attach_open_page() attached to the Web Agent UI tab because it was the only open non-internal page.
-    # Open a fresh foreground tab in the same Edge window so the SSE stream and UI remain intact.
     created = await asyncio.to_thread(
         _daemon_cdp,
         daemon_name,
@@ -708,6 +1206,8 @@ class BrowserSessionManager:
     def __init__(self):
         self.active_session: Optional[Browser] = None
         self.active_mode: Optional[str] = None
+        self.active_browser_id: Optional[str] = None
+        self.preferred_browser: Optional[str] = None
 
     @classmethod
     def obtain_manager(cls) -> "BrowserSessionManager":
@@ -715,21 +1215,54 @@ class BrowserSessionManager:
             cls._singleton_handle = BrowserSessionManager()
         return cls._singleton_handle
 
-    async def acquire_session(self, background_operation: bool, browser_mode: str = "isolated") -> Browser:
+    async def acquire_session(
+        self,
+        background_operation: bool,
+        browser_mode: str = "isolated",
+        target_browser: Optional[str] = None,
+    ) -> Browser:
         configure_repl_helpers_env()
+        requested_hint = target_browser if target_browser is not None else self.preferred_browser
+        resolved_browser = resolve_browser_id(requested_hint)
+        if resolved_browser is None and browser_mode:
+            with_mode = (browser_mode or "").strip().lower()
+            if with_mode in SUPPORTED_BROWSER_SPECS:
+                resolved_browser = with_mode
         normalized_mode = normalize_browser_mode(browser_mode)
-        target_kind = "cdp" if normalized_mode == "attached" else "chromium"
+
+        if normalized_mode == "cloud":
+            target_kind = "cloud"
+        elif normalized_mode == "attached":
+            target_kind = "cdp"
+        else:
+            target_kind = "chromium"
 
         expected_cdp_url: Optional[str] = None
+        active_bid: Optional[str] = resolved_browser
         if target_kind == "cdp":
-            edge_port = find_edge_devtools_port()
-            if edge_port is None:
-                raise RuntimeError(
-                    "remote-debugging-setup: DevToolsActivePort not found for Microsoft Edge. "
-                    "Please open Microsoft Edge, navigate to edge://inspect/#remote-debugging, "
-                    "and tick 'Allow remote debugging for this browser instance'."
-                )
-            expected_cdp_url = resolve_edge_cdp_url(edge_port)
+            if resolved_browser in (None, "edge"):
+                edge_port = find_edge_devtools_port()
+                if edge_port is not None:
+                    expected_cdp_url = resolve_edge_cdp_url(edge_port)
+                    active_bid = "edge"
+                elif resolved_browser == "edge":
+                    raise RuntimeError(
+                        "remote-debugging-setup: DevToolsActivePort not found for Microsoft Edge. "
+                        "Please open Microsoft Edge, navigate to edge://inspect/#remote-debugging, "
+                        "and tick 'Allow remote debugging for this browser instance'."
+                    )
+
+            if expected_cdp_url is None:
+                endpoint = find_browser_devtools_endpoint(resolved_browser)
+                if endpoint is None:
+                    spec = get_browser_spec(resolved_browser)
+                    raise RuntimeError(
+                        f"remote-debugging-setup: DevToolsActivePort not found for {spec['label']}. "
+                        f"Please open {spec['label']}, navigate to {spec['inspect_url']}, "
+                        "and tick 'Allow remote debugging for this browser instance'."
+                    )
+                active_bid = endpoint[3]
+                expected_cdp_url = resolve_browser_cdp_url(endpoint[0], active_bid, endpoint=endpoint)
 
         if self.active_session is not None:
             session_kind = getattr(self.active_session, "kind", None)
@@ -739,7 +1272,7 @@ class BrowserSessionManager:
             )
             if not needs_replace and target_kind == "cdp":
                 current_cdp_url = getattr(self.active_session, "cdp_url", None)
-                if current_cdp_url != expected_cdp_url:
+                if current_cdp_url != expected_cdp_url or (active_bid and self.active_browser_id and active_bid != self.active_browser_id):
                     needs_replace = True
                 else:
                     daemon_name = getattr(self.active_session, "name", None)
@@ -757,6 +1290,7 @@ class BrowserSessionManager:
                     pass
                 self.active_session = None
                 self.active_mode = None
+                self.active_browser_id = None
 
         if (
             self.active_session is None
@@ -767,18 +1301,36 @@ class BrowserSessionManager:
                 and self.active_session._local.proc.poll() is not None
             )
         ):
-            if target_kind == "cdp":
+            if target_kind == "cloud":
+                self.active_session = Browser(use_cloud=True, keep_alive=True)
+            elif target_kind == "cdp":
                 assert expected_cdp_url is not None
                 self.active_session = Browser(cdp_url=expected_cdp_url, keep_alive=True)
             else:
-                edge_executable = _find_edge_executable()
+                try:
+                    browser_exe = (
+                        find_browser_executable(resolved_browser)
+                        if resolved_browser
+                        else _find_edge_executable()
+                    )
+                except RuntimeError:
+                    try:
+                        browser_exe = find_browser_executable(None)
+                    except RuntimeError:
+                        if os.getenv("BROWSER_USE_API_KEY", "").strip():
+                            self.active_session = Browser(use_cloud=True, keep_alive=True)
+                            self.active_mode = "cloud"
+                            self.active_browser_id = "cloud"
+                            return self.active_session
+                        raise
                 browser_kwargs: Dict[str, Any] = {
                     "headless": background_operation,
                     "keep_alive": True,
-                    "executable_path": edge_executable,
+                    "executable_path": browser_exe,
                 }
                 self.active_session = Browser("chromium", **browser_kwargs)
             self.active_mode = normalized_mode
+            self.active_browser_id = active_bid
 
         return self.active_session
 
@@ -786,6 +1338,7 @@ class BrowserSessionManager:
         session = self.active_session
         self.active_session = None
         self.active_mode = None
+        self.active_browser_id = None
         if session is not None:
             try:
                 await session.stop()

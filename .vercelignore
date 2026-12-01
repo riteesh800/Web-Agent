@@ -1,0 +1,11 @@
+.env
+*.docx
+task_history.db
+task_history.db-*
+qa_suite/
+__pycache__/
+*.pyc
+.venv/
+venv/
+.git/
+deployment/

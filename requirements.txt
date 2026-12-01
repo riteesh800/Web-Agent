@@ -1,6 +1,5 @@
 # Core Agent & Browser Automation
 browser-use>=1.0.8
-playwright>=1.40.0
 
 # Web Backend & Server
 starlette>=0.40.0

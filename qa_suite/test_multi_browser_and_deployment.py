@@ -1,0 +1,466 @@
+import asyncio
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock, patch
+
+from starlette.testclient import TestClient
+
+suite_directory = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if suite_directory not in sys.path:
+    sys.path.insert(0, suite_directory)
+
+from agent_core.document_context import AttachedDocumentStore
+from agent_core.navigation_driver import (
+    BrowserSessionManager,
+    detect_open_browser_debugging,
+    ensure_attached_working_tab,
+    find_browser_devtools_endpoint,
+    format_browser_connection_guidance,
+    resolve_browser_cdp_url,
+    resolve_browser_id,
+)
+from backend.gateway import build_server_app
+from core_config.environment_loader import VaultManager
+from core_config.history_db import TaskHistoryDatabase
+from core_config.supabase_store import SupabaseStore
+
+
+class TestMultiBrowserAndDeployment(unittest.TestCase):
+    def test_resolve_browser_id_supported_and_unsupported(self):
+        self.assertEqual(resolve_browser_id("chrome"), "chrome")
+        self.assertEqual(resolve_browser_id("Google Chrome"), "chrome")
+        self.assertEqual(resolve_browser_id("edge"), "edge")
+        self.assertEqual(resolve_browser_id("Microsoft Edge"), "edge")
+        self.assertEqual(resolve_browser_id("brave"), "brave")
+        self.assertIsNone(resolve_browser_id("auto"))
+        self.assertIsNone(resolve_browser_id(None))
+
+        for bad in ("firefox", "safari", "samsung", "samsung_internet", "opera", "vivaldi", "mobile"):
+            with self.assertRaises(ValueError) as ctx:
+                resolve_browser_id(bad)
+            self.assertIn("Google Chrome, Microsoft Edge, or Brave", str(ctx.exception))
+
+    def test_find_chrome_and_brave_devtools_endpoints(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            chrome_dir = Path(tmpdir) / "chrome"
+            brave_dir = Path(tmpdir) / "brave"
+            chrome_dir.mkdir()
+            brave_dir.mkdir()
+            (chrome_dir / "DevToolsActivePort").write_text("9555\n/devtools/browser/chrome-1\n", encoding="utf-8")
+            (brave_dir / "DevToolsActivePort").write_text("9666\n/devtools/browser/brave-1\n", encoding="utf-8")
+
+            fake_conn = MagicMock()
+            fake_conn.__enter__.return_value = fake_conn
+            fake_conn.__exit__.return_value = False
+
+            with (
+                patch("agent_core.navigation_driver.get_chrome_user_data_dirs", return_value=[chrome_dir]),
+                patch("agent_core.navigation_driver.get_brave_user_data_dirs", return_value=[brave_dir]),
+                patch("socket.create_connection", return_value=fake_conn),
+            ):
+                ep_chrome = find_browser_devtools_endpoint("chrome")
+                self.assertEqual(ep_chrome, (9555, "/devtools/browser/chrome-1", chrome_dir, "chrome"))
+                self.assertEqual(
+                    resolve_browser_cdp_url(9555, "chrome", endpoint=ep_chrome),
+                    "ws://127.0.0.1:9555/devtools/browser/chrome-1",
+                )
+
+                ep_brave = find_browser_devtools_endpoint("brave")
+                self.assertEqual(ep_brave, (9666, "/devtools/browser/brave-1", brave_dir, "brave"))
+                self.assertEqual(
+                    resolve_browser_cdp_url(9666, "brave", endpoint=ep_brave),
+                    "ws://127.0.0.1:9666/devtools/browser/brave-1",
+                )
+
+    def test_detect_open_browser_debugging_per_browser_and_unsupported(self):
+        with (
+            patch("agent_core.navigation_driver.find_browser_devtools_port", side_effect=lambda b=None: 9229 if b == "chrome" else None),
+            patch("agent_core.navigation_driver.get_browser_user_data_dirs", return_value=[]),
+            patch("agent_core.navigation_driver.is_browser_running", return_value=True),
+            patch("agent_core.navigation_driver.has_browser_remote_debugging_toggle", return_value=True),
+            patch("agent_core.navigation_driver.list_installed_browsers", return_value=["chrome", "edge"]),
+        ):
+            chrome_status = detect_open_browser_debugging("chrome")
+            self.assertTrue(chrome_status["supported"])
+            self.assertTrue(chrome_status["ready"])
+            self.assertEqual(chrome_status["browser"], "Google Chrome")
+            self.assertEqual(chrome_status["inspect_url"], "chrome://inspect/#remote-debugging")
+
+            brave_status = detect_open_browser_debugging("brave")
+            self.assertTrue(brave_status["supported"])
+            self.assertFalse(brave_status["ready"])
+            self.assertEqual(brave_status["browser"], "Brave")
+            self.assertEqual(brave_status["inspect_url"], "brave://inspect/#remote-debugging")
+
+        firefox_status = detect_open_browser_debugging("firefox")
+        self.assertFalse(firefox_status["supported"])
+        self.assertFalse(firefox_status["ready"])
+        self.assertEqual(firefox_status["browser"], "Mozilla Firefox")
+        self.assertIn("Google Chrome, Microsoft Edge, or Brave", firefox_status["message"])
+
+    def test_format_browser_connection_guidance_chrome_and_brave(self):
+        chrome_msg = format_browser_connection_guidance(
+            "remote-debugging-setup: DevToolsActivePort not found for Google Chrome"
+        )
+        self.assertIn("chrome://inspect/#remote-debugging", chrome_msg)
+        self.assertIn("Google Chrome", chrome_msg)
+
+        brave_msg = format_browser_connection_guidance(
+            "remote-debugging-setup: DevToolsActivePort not found for Brave"
+        )
+        self.assertIn("brave://inspect/#remote-debugging", brave_msg)
+        self.assertIn("Brave", brave_msg)
+
+    def test_always_new_tab_opens_fresh_tab_even_when_other_tab_active(self):
+        async def _test():
+            fake_browser = MagicMock()
+            fake_browser.kind = "cdp"
+            fake_browser.start = AsyncMock()
+            fake_browser._daemon_name = MagicMock(return_value="bu-chrome")
+
+            cdp_calls = []
+
+            def _fake_request(name, req, timeout=30):
+                if req.get("meta") == "current_tab":
+                    return {"targetId": "existing-gmail-tab", "url": "https://mail.google.com/"}
+                return {"session_id": "sid-new"}
+
+            def _fake_cdp(name, method, session_id=None, **params):
+                cdp_calls.append((method, params))
+                if method == "Target.createTarget":
+                    return {"targetId": "fresh-agent-tab"}
+                if method == "Target.attachToTarget":
+                    return {"sessionId": "sid-new"}
+                return {}
+
+            with (
+                patch("browser_use.browser.browser._daemon_request", side_effect=_fake_request),
+                patch("browser_use.browser.browser._daemon_cdp", side_effect=_fake_cdp),
+            ):
+                await ensure_attached_working_tab(
+                    fake_browser,
+                    ui_netloc="127.0.0.1:5000",
+                    always_new_tab=True,
+                )
+
+            self.assertEqual(fake_browser._agent_tab, "fresh-agent-tab")
+            self.assertEqual(cdp_calls[0], ("Target.createTarget", {"url": "about:blank", "background": False}))
+            self.assertEqual(cdp_calls[2], ("Target.activateTarget", {"targetId": "fresh-agent-tab"}))
+
+        asyncio.run(_test())
+
+    def test_session_manager_switches_between_chrome_and_edge(self):
+        async def _test():
+            manager = BrowserSessionManager()
+            with (
+                patch("agent_core.navigation_driver.find_edge_devtools_port", return_value=9222),
+                patch(
+                    "agent_core.navigation_driver.find_browser_devtools_endpoint",
+                    return_value=(9555, "/devtools/browser/ch1", Path("."), "chrome"),
+                ),
+            ):
+                edge_sess = await manager.acquire_session(False, browser_mode="attached", target_browser="edge")
+                self.assertEqual(manager.active_browser_id, "edge")
+                edge_sess.stop = AsyncMock()
+
+                chrome_sess = await manager.acquire_session(False, browser_mode="attached", target_browser="chrome")
+                edge_sess.stop.assert_awaited_once()
+                self.assertEqual(manager.active_browser_id, "chrome")
+                self.assertEqual(chrome_sess.cdp_url, "ws://127.0.0.1:9555/devtools/browser/ch1")
+
+        asyncio.run(_test())
+
+    def test_cors_and_private_network_access_headers(self):
+        client = TestClient(build_server_app())
+        preflight = client.options(
+            "/api/browser-status",
+            headers={
+                "Origin": "https://my-web-agent.vercel.app",
+                "Access-Control-Request-Method": "GET",
+                "Access-Control-Request-Private-Network": "true",
+            },
+        )
+        self.assertEqual(preflight.status_code, 204)
+        self.assertEqual(preflight.headers.get("access-control-allow-origin"), "*")
+        self.assertEqual(preflight.headers.get("access-control-allow-private-network"), "true")
+
+        health = client.get("/api/health")
+        self.assertEqual(health.status_code, 200)
+        self.assertEqual(health.headers.get("access-control-allow-private-network"), "true")
+        body = health.json()
+        self.assertEqual(body["supported_browsers"], ["chrome", "edge", "brave"])
+
+    def test_open_browser_inspect_endpoint(self):
+        client = TestClient(build_server_app())
+        with patch("backend.gateway.open_browser_inspect_page", return_value=True) as mock_open:
+            resp = client.post("/api/open-browser-inspect", json={"browser": "chrome"})
+            self.assertEqual(resp.status_code, 200)
+            payload = resp.json()
+            self.assertTrue(payload["success"])
+            self.assertEqual(payload["browser"], "Google Chrome")
+            self.assertEqual(payload["inspect_url"], "chrome://inspect/#remote-debugging")
+            mock_open.assert_called_once_with("chrome", True)
+
+        bad_resp = client.post("/api/open-browser-inspect", json={"browser": "safari"})
+        self.assertEqual(bad_resp.status_code, 400)
+        self.assertFalse(bad_resp.json()["success"])
+
+    def test_vercel_serverless_guards_and_api_index_entrypoint(self):
+        with patch.dict(os.environ, {"VERCEL": "1", "GROQ_API_KEY": "gsk_secret_do_not_leak"}, clear=False):
+            client = TestClient(build_server_app())
+
+            keys_resp = client.get("/api/keys")
+            self.assertEqual(keys_resp.status_code, 200)
+            keys_data = keys_resp.json()
+            self.assertTrue(keys_data["serverless"])
+            self.assertEqual(keys_data["groq"], "")
+            self.assertTrue(keys_data["configured"]["groq"])
+
+            ok, label, msg = VaultManager.set_provider_secret("openai", "sk-session-only")
+            self.assertTrue(ok)
+            self.assertEqual(label, "OpenAI")
+            self.assertIn("session", msg.lower())
+
+            sse_resp = client.get("/api/run?task=Open+Gmail&browser_mode=attached&browser=chrome")
+            self.assertEqual(sse_resp.status_code, 200)
+            self.assertIn("Vercel cloud", sse_resp.text)
+
+        # Verify api/index.py exports a working ASGI app
+        from api.index import app as vercel_app
+        vercel_client = TestClient(vercel_app)
+        root_resp = vercel_client.get("/")
+        self.assertEqual(root_resp.status_code, 200)
+        self.assertIn("<title>Web Agent", root_resp.text)
+
+    def test_supabase_store_and_history_delegation(self):
+        captured_calls = []
+
+        class FakeResponse:
+            def __init__(self, payload):
+                self._payload = payload
+                self.content = json.dumps(payload).encode("utf-8") if payload is not None else b""
+
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return self._payload
+
+        class FakeHttpxClient:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def request(self, method, url, params=None, json=None, headers=None):
+                captured_calls.append((method, url, params, json))
+                if method == "GET" and url.endswith("/task_history"):
+                    if params and "offset" in params:
+                        return FakeResponse([{"id": 1}])
+                    return FakeResponse([{"id": 12, "task": "Check news", "succeeded": True, "created_at": "2026-12-01"}])
+                if method == "GET" and url.endswith("/attached_documents"):
+                    return FakeResponse([{
+                        "slot_key": "default",
+                        "doc_id": "doc_supa",
+                        "filename": "profile.txt",
+                        "content": "name: Demo",
+                        "size_bytes": 10,
+                        "line_count": 1,
+                        "field_count": 1,
+                        "use_document": True,
+                    }])
+                return FakeResponse([])
+
+        with (
+            patch.dict(os.environ, {"SUPABASE_URL": "https://demo.supabase.co", "SUPABASE_SERVICE_ROLE_KEY": "sb-secret"}),
+            patch("core_config.supabase_store.httpx.Client", FakeHttpxClient),
+        ):
+            self.assertTrue(SupabaseStore.is_configured())
+            TaskHistoryDatabase.record_task("Check news", True)
+            tasks = TaskHistoryDatabase.get_recent_tasks(limit=10)
+            self.assertEqual(len(tasks), 1)
+            self.assertEqual(tasks[0]["task"], "Check news")
+            self.assertTrue(any(c[0] == "POST" and c[1].endswith("/task_history") for c in captured_calls))
+            self.assertTrue(any(c[0] == "DELETE" and c[1].endswith("/task_history") for c in captured_calls))
+
+            store = AttachedDocumentStore()
+            status = store.get_status()
+            self.assertTrue(status["has_document"])
+            self.assertEqual(status["filename"], "profile.txt")
+            self.assertTrue(status["use_document"])
+
+    def test_frontend_browser_detection_wizard_and_enter_to_run(self):
+        node_bin = shutil.which("node")
+        if not node_bin:
+            self.skipTest("Node.js runtime not available")
+
+        script_path = os.path.join(suite_directory, "frontend", "scripts", "orchestrator_ui.js")
+        node_harness = r"""
+const assert = require('assert');
+const fs = require('fs');
+const vm = require('vm');
+
+const source = fs.readFileSync(process.argv[1], 'utf8');
+
+function createEl(id) {
+    return {
+        id, value: '', checked: id === 'useOpenBrowserCheckbox', disabled: false, dataset: {},
+        textContent: '', innerHTML: '', className: '', title: '',
+        style: { display: 'none' }, children: [], scrollTop: 0, scrollHeight: 0,
+        listeners: {},
+        appendChild(c) { this.children.push(c); },
+        addEventListener(ev, fn) { this.listeners[ev] = fn; },
+        focus() {},
+        scrollIntoView() {},
+    };
+}
+
+const elements = {};
+for (const id of [
+    'unsupportedBrowserBanner', 'unsupportedBrowserTitle', 'unsupportedBrowserMessage',
+    'navBrowserBadge', 'browserIdentityPill', 'browserIdentityDot', 'browserIdentityText',
+    'composerBrowserHint', 'useOpenBrowserLabel', 'useOpenBrowserCheckbox', 'backgroundModeCheckbox',
+    'openBrowserSetupNotice', 'openBrowserTitleText', 'openBrowserStatusBadge',
+    'btnCopyEdgeInspect', 'btnOpenBrowserInspect', 'openBrowserInstructions',
+    'permissionWarningLead', 'permissionStepsList', 'inspectUrlCode',
+    'cloudBridgeWarningBox', 'localBridgeUrlInput', 'btnSwitchCloudBrowser',
+    'taskDirectiveInputBox', 'startExecutionButton', 'stopExecutionButton',
+    'liveTerminalCard', 'summaryDisplayCard', 'summaryContentContainer', 'summaryStatusHeading',
+    'humanVerificationCard', 'logsDisplaySection', 'taskHistoryContainer', 'taskHistoryList',
+    'chatQueryInputBox', 'activeModelPill', 'activeModelPillText', 'engineChainPill',
+]) {
+    elements[id] = createEl(id);
+}
+
+const streams = [];
+class MockEventSource {
+    constructor(url) { this.url = url; streams.push(this); }
+    close() {}
+}
+
+let currentUA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36';
+let currentBrave = false;
+let domReadyCb = null;
+
+const sandbox = {
+    console, JSON, encodeURIComponent, setTimeout, clearTimeout, Promise,
+    AbortController: global.AbortController,
+    alert(m) { throw new Error(m); },
+    marked: { parse: (t) => t },
+    EventSource: MockEventSource,
+    navigator: {
+        get userAgent() { return currentUA; },
+        brave: { isBrave: async () => currentBrave },
+    },
+    window: {
+        location: { hostname: '127.0.0.1', protocol: 'http:' },
+        addEventListener() {},
+    },
+    fetch: async (url) => {
+        if (url.startsWith('/api/browser-status')) {
+            return {
+                ok: true,
+                json: async () => ({
+                    ready: false,
+                    supported: true,
+                    browser: 'Google Chrome',
+                    inspect_url: 'chrome://inspect/#remote-debugging',
+                }),
+            };
+        }
+        return { ok: true, json: async () => ({ history: [] }) };
+    },
+    document: {
+        getElementById: (id) => elements[id] || null,
+        createElement: (tag) => createEl(tag),
+        addEventListener: (ev, fn) => { if (ev === 'DOMContentLoaded') domReadyCb = fn; },
+    },
+};
+
+vm.runInNewContext(source, sandbox);
+
+(async () => {
+    // 1. Browser UA detection matrix
+    assert.strictEqual(sandbox.detectClientBrowserSync('Mozilla/5.0 Chrome/145.0.0.0 Safari/537.36').id, 'chrome');
+    assert.strictEqual(sandbox.detectClientBrowserSync('Mozilla/5.0 Chrome/145.0.0.0 Safari/537.36 Edg/145.0.0.0').id, 'edge');
+    assert.strictEqual(sandbox.detectClientBrowserSync('Mozilla/5.0 (Windows NT 10.0; rv:136.0) Gecko/20100101 Firefox/136.0').id, 'firefox');
+    assert.strictEqual(sandbox.detectClientBrowserSync('Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15').id, 'safari');
+    assert.strictEqual(sandbox.detectClientBrowserSync('Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/25.0 Chrome/121.0.0.0 Mobile Safari/537.36').id, 'samsung');
+    assert.strictEqual(sandbox.detectClientBrowserSync('Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36').supported, false);
+
+    // 2. Chrome UI shows step-by-step Chrome permission wizard & Enter key triggers task
+    domReadyCb();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.strictEqual(elements.unsupportedBrowserBanner.style.display, 'none');
+    assert.strictEqual(elements.browserIdentityText.textContent, 'Google Chrome');
+    assert.ok(elements.permissionStepsList.innerHTML.includes('chrome://inspect/#remote-debugging'));
+    assert.ok(elements.openBrowserStatusBadge.textContent.includes('Google Chrome'));
+
+    // Shift+Enter does NOT run task
+    elements.taskDirectiveInputBox.value = 'Open Wikipedia';
+    elements.taskDirectiveInputBox.listeners.keydown({ key: 'Enter', shiftKey: true, isComposing: false, preventDefault() {} });
+    assert.strictEqual(streams.length, 0);
+
+    // Plain Enter DOES run task and includes browser=chrome
+    let prevented = false;
+    elements.taskDirectiveInputBox.listeners.keydown({ key: 'Enter', shiftKey: false, isComposing: false, preventDefault() { prevented = true; } });
+    assert.strictEqual(prevented, true);
+    assert.strictEqual(streams.length, 1);
+    assert.ok(streams[0].url.includes('browser=chrome'));
+    sandbox.isTaskRunning = false;
+
+    // 3. Brave async detection
+    currentBrave = true;
+    const braveInfo = await sandbox.detectClientBrowserAsync();
+    assert.strictEqual(braveInfo.id, 'brave');
+    assert.ok(elements.permissionStepsList.innerHTML.includes('brave://inspect/#remote-debugging'));
+    currentBrave = false;
+
+    // 4. Unsupported Firefox blocks browser workflow and displays friendly banner
+    currentUA = 'Mozilla/5.0 (Windows NT 10.0; rv:136.0) Gecko/20100101 Firefox/136.0';
+    await sandbox.detectClientBrowserAsync();
+    assert.strictEqual(elements.unsupportedBrowserBanner.style.display, 'flex');
+    assert.ok(elements.unsupportedBrowserMessage.innerHTML.includes('Mozilla Firefox'));
+    assert.strictEqual(elements.startExecutionButton.disabled, true);
+    sandbox.triggerBrowserWorkflow();
+    assert.strictEqual(streams.length, 1);
+
+    // 5. Remote Vercel hosting probes Local Connector (127.0.0.1:5000) and routes /api/run there
+    currentUA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36';
+    sandbox.window.location.hostname = 'web-agent.vercel.app';
+    sandbox.window.location.protocol = 'https:';
+    sandbox.fetch = async (url) => {
+        if (url.startsWith('http://127.0.0.1:5000/api/browser-status')) {
+            return { ok: true, json: async () => ({ ready: true, supported: true, browsers: ['Google Chrome'] }) };
+        }
+        return { ok: true, json: async () => ({ history: [] }) };
+    };
+    await sandbox.detectClientBrowserAsync();
+    await sandbox.refreshOpenBrowserStatus();
+    assert.strictEqual(elements.cloudBridgeWarningBox.style.display, 'none');
+    assert.ok(elements.openBrowserStatusBadge.textContent.includes('Ready: Google Chrome'));
+    elements.taskDirectiveInputBox.value = 'Check weather';
+    sandbox.triggerBrowserWorkflow();
+    assert.strictEqual(streams.length, 2);
+    assert.ok(streams[1].url.startsWith('http://127.0.0.1:5000/api/run?'));
+
+    console.log('FRONTEND_MULTI_BROWSER_OK');
+})().catch((err) => { console.error(err); process.exit(1); });
+"""
+        proc = subprocess.run([node_bin, "-e", node_harness, script_path], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, f"Frontend multi-browser verification failed:\n{proc.stdout}\n{proc.stderr}")
+        self.assertIn("FRONTEND_MULTI_BROWSER_OK", proc.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

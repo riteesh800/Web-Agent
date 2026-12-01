@@ -141,15 +141,18 @@ class TestHumanVerificationFlow(unittest.TestCase):
         self.assertEqual(normalize_browser_mode("attached"), "attached")
         self.assertEqual(normalize_browser_mode("open_browser"), "attached")
         self.assertEqual(normalize_browser_mode("edge"), "attached")
+        self.assertEqual(normalize_browser_mode("chrome"), "attached")
+        self.assertEqual(normalize_browser_mode("google-chrome"), "attached")
+        self.assertEqual(normalize_browser_mode("brave"), "attached")
+        self.assertEqual(normalize_browser_mode("cloud"), "cloud")
         self.assertEqual(normalize_browser_mode("isolated"), "isolated")
         self.assertEqual(normalize_browser_mode(""), "isolated")
         self.assertEqual(normalize_browser_mode(None), "isolated")
 
-        # Chrome is strictly forbidden
-        with self.assertRaises(ValueError):
-            normalize_browser_mode("chrome")
-        with self.assertRaises(ValueError):
-            normalize_browser_mode("google-chrome")
+        # Unsupported browsers (Firefox, Safari, Samsung Internet, Opera) are rejected
+        for unsupported in ("firefox", "safari", "samsung", "opera"):
+            with self.assertRaises(ValueError):
+                normalize_browser_mode(unsupported)
 
     def test_format_browser_connection_guidance(self):
         setup_msg = format_browser_connection_guidance(

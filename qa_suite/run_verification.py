@@ -24,6 +24,7 @@ def execute_all_verifications():
         TestReplHelpersAndWorkspace,
     )
     from qa_suite.test_bug_fixes_regression import TestBugFixesRegression
+    from qa_suite.test_multi_browser_and_deployment import TestMultiBrowserAndDeployment
 
     suite_collector.addTests(loader_engine.loadTestsFromTestCase(TestSettingsValidation))
     suite_collector.addTests(loader_engine.loadTestsFromTestCase(TestFaultDetection))
@@ -36,6 +37,7 @@ def execute_all_verifications():
     suite_collector.addTests(loader_engine.loadTestsFromTestCase(TestReplHelpersAndWorkspace))
     suite_collector.addTests(loader_engine.loadTestsFromTestCase(TestNavigationAndFailoverResilience))
     suite_collector.addTests(loader_engine.loadTestsFromTestCase(TestBugFixesRegression))
+    suite_collector.addTests(loader_engine.loadTestsFromTestCase(TestMultiBrowserAndDeployment))
 
     runner_engine = unittest.TextTestRunner(verbosity=2)
     suite_summary = runner_engine.run(suite_collector)

@@ -6,6 +6,11 @@ from typing import Optional, Tuple
 from dotenv import load_dotenv
 
 
+def is_serverless_environment() -> bool:
+    """Return True when running inside Vercel / AWS Lambda serverless read-only environments."""
+    return bool(os.getenv("VERCEL") or os.getenv("AWS_LAMBDA_FUNCTION_NAME"))
+
+
 class ConfigRegistry:
     storage_root = Path(__file__).resolve().parent.parent
     ui_directory = storage_root / "frontend"
@@ -78,7 +83,13 @@ class VaultManager:
         return "OPENROUTER_API_KEY", "OpenRouter"
 
     @classmethod
-    def _write_env_vars(cls, vars_to_update: list[str], token_clean: str) -> None:
+    def _write_env_vars(cls, vars_to_update: list[str], token_clean: str) -> bool:
+        for var_name in vars_to_update:
+            os.environ[var_name] = token_clean
+
+        if is_serverless_environment():
+            return False
+
         target_file = ConfigRegistry.primary_secrets_path
         serialized_rows = []
         updated_vars = set()
@@ -87,26 +98,30 @@ class VaultManager:
             for var_name in vars_to_update
         }
 
-        if target_file.exists():
-            file_data = target_file.read_text(encoding="utf-8")
-            for existing_row in file_data.splitlines():
-                stripped_entry = existing_row.strip()
-                matched = False
-                for var_name in vars_to_update:
-                    if key_patterns[var_name].match(stripped_entry):
-                        serialized_rows.append(f"{var_name}={token_clean}")
-                        updated_vars.add(var_name)
-                        matched = True
-                        break
-                if not matched:
-                    serialized_rows.append(existing_row)
+        try:
+            if target_file.exists():
+                file_data = target_file.read_text(encoding="utf-8")
+                for existing_row in file_data.splitlines():
+                    stripped_entry = existing_row.strip()
+                    matched = False
+                    for var_name in vars_to_update:
+                        if key_patterns[var_name].match(stripped_entry):
+                            serialized_rows.append(f"{var_name}={token_clean}")
+                            updated_vars.add(var_name)
+                            matched = True
+                            break
+                    if not matched:
+                        serialized_rows.append(existing_row)
 
-        for var_name in vars_to_update:
-            if var_name not in updated_vars:
-                serialized_rows.append(f"{var_name}={token_clean}")
+            for var_name in vars_to_update:
+                if var_name not in updated_vars:
+                    serialized_rows.append(f"{var_name}={token_clean}")
 
-        target_file.write_text("\n".join(serialized_rows) + "\n", encoding="utf-8")
-        ConfigRegistry.sync_environment(force=True)
+            target_file.write_text("\n".join(serialized_rows) + "\n", encoding="utf-8")
+            ConfigRegistry.sync_environment(force=True)
+            return True
+        except OSError:
+            return False
 
     @classmethod
     def set_provider_secret(cls, provider_id: str, token_string: str) -> Tuple[bool, str, str]:
@@ -126,8 +141,10 @@ class VaultManager:
         if chosen_var == "GOOGLE_API_KEY":
             vars_to_update.append("GEMINI_API_KEY")
 
-        cls._write_env_vars(vars_to_update, token_clean)
-        return True, label_text, f"Successfully saved {label_text} credentials to .env."
+        persisted_to_file = cls._write_env_vars(vars_to_update, token_clean)
+        if persisted_to_file:
+            return True, label_text, f"Successfully saved {label_text} credentials to .env."
+        return True, label_text, f"Activated {label_text} credentials for this session (add in Vercel Env Vars for permanent storage)."
 
     @classmethod
     def store_secret_token(cls, token_string: str) -> Tuple[bool, str, str]:
@@ -142,5 +159,7 @@ class VaultManager:
         if chosen_var == "GOOGLE_API_KEY":
             vars_to_update.append("GEMINI_API_KEY")
 
-        cls._write_env_vars(vars_to_update, token_clean)
-        return True, label_text, f"Successfully activated {label_text} credentials."
+        persisted_to_file = cls._write_env_vars(vars_to_update, token_clean)
+        if persisted_to_file:
+            return True, label_text, f"Successfully activated {label_text} credentials."
+        return True, label_text, f"Activated {label_text} credentials for this session."

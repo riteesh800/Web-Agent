@@ -2079,6 +2079,161 @@ textarea:focus {
 }
 
 /* ==========================================================================
+   Unsupported Browser Warning & Step-by-Step Permission Wizard
+   ========================================================================== */
+.unsupported-browser-banner {
+    background: linear-gradient(135deg, rgba(239, 68, 68, 0.12), rgba(245, 158, 11, 0.08));
+    border: 1px solid rgba(248, 113, 113, 0.42);
+    gap: 0.65rem;
+}
+
+.unsupported-browser-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+}
+
+.unsupported-browser-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    font-size: 0.72rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: #fca5a5;
+    background: rgba(239, 68, 68, 0.16);
+    border: 1px solid rgba(239, 68, 68, 0.35);
+    padding: 0.22rem 0.6rem;
+    border-radius: 6px;
+}
+
+.supported-browser-chips {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    flex-wrap: wrap;
+}
+
+.browser-chip {
+    font-size: 0.72rem;
+    font-weight: 600;
+    color: #bae6fd;
+    background: rgba(56, 189, 248, 0.12);
+    border: 1px solid rgba(56, 189, 248, 0.28);
+    padding: 0.18rem 0.55rem;
+    border-radius: 9999px;
+}
+
+.unsupported-browser-title {
+    font-size: 1rem;
+    font-weight: 700;
+    color: #fef2f2;
+}
+
+.unsupported-browser-desc {
+    font-size: 0.86rem;
+    color: #fecaca;
+    line-height: 1.55;
+}
+
+.unsupported-browser-note {
+    font-size: 0.78rem;
+    color: var(--text-secondary);
+}
+
+.permission-warning-lead {
+    font-size: 0.81rem;
+    font-weight: 600;
+    color: #fde68a;
+    margin-bottom: 0.45rem;
+}
+
+.permission-steps-list {
+    margin: 0;
+    padding-left: 1.25rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    color: var(--text-secondary);
+    font-size: 0.79rem;
+    line-height: 1.55;
+}
+
+.permission-steps-list strong {
+    color: var(--text-primary);
+}
+
+.cloud-bridge-box {
+    background: rgba(245, 158, 11, 0.09);
+    border: 1px solid rgba(245, 158, 11, 0.34);
+    border-radius: var(--radius-sm);
+    padding: 0.7rem 0.85rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+}
+
+.cloud-bridge-title {
+    font-size: 0.78rem;
+    font-weight: 700;
+    color: #fcd34d;
+}
+
+.cloud-bridge-text {
+    font-size: 0.77rem;
+    color: var(--text-secondary);
+    line-height: 1.5;
+}
+
+.cloud-bridge-text code {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.72rem;
+    background: var(--bg-inset);
+    border: 1px solid var(--border-subtle);
+    padding: 0.1rem 0.35rem;
+    border-radius: 4px;
+    color: #fde68a;
+}
+
+.cloud-bridge-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+}
+
+.bridge-url-input {
+    flex: 1;
+    min-width: 190px;
+    background: var(--bg-inset);
+    border: 1px solid var(--border-default);
+    border-radius: 6px;
+    color: var(--text-primary);
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.75rem;
+    padding: 0.38rem 0.6rem;
+}
+
+.pill-unsupported {
+    color: #fca5a5;
+    border-color: rgba(239, 68, 68, 0.36);
+    background: rgba(239, 68, 68, 0.1);
+}
+
+.dot-rose {
+    background: #ef4444;
+    box-shadow: 0 0 8px rgba(239, 68, 68, 0.6);
+}
+
+.dot-emerald {
+    background: #10b981;
+    box-shadow: 0 0 8px rgba(16, 185, 129, 0.6);
+}
+
+/* ==========================================================================
    Responsive Breakpoints
    ========================================================================== */
 @media (max-width: 1080px) {

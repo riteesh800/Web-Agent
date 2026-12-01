@@ -4,6 +4,11 @@ let conversationHistoryRecords = [];
 let activeLiveStreamConnection = null;
 let isTaskRunning = false;
 let isStoppingTask = false;
+let activeExecutionBaseUrl = '';
+let localBridgeUrl = 'http://127.0.0.1:5000';
+let localBridgeConnected = false;
+let cloudBrowserAvailable = false;
+let useCloudBrowserSelected = false;
 let attachedDocumentState = {
     hasDocument: false,
     docId: null,
@@ -12,8 +17,241 @@ let attachedDocumentState = {
     lineCount: 0,
     fieldCount: 0,
     preview: '',
+    rawContent: '',
     useDocument: false,
 };
+
+const SUPPORTED_BROWSER_META = {
+    chrome: {
+        id: 'chrome',
+        name: 'Google Chrome',
+        shortName: 'Chrome',
+        inspectUrl: 'chrome://inspect/#remote-debugging',
+        supported: true,
+    },
+    edge: {
+        id: 'edge',
+        name: 'Microsoft Edge',
+        shortName: 'Edge',
+        inspectUrl: 'edge://inspect/#remote-debugging',
+        supported: true,
+    },
+    brave: {
+        id: 'brave',
+        name: 'Brave',
+        shortName: 'Brave',
+        inspectUrl: 'brave://inspect/#remote-debugging',
+        supported: true,
+    },
+};
+
+function detectClientBrowserSync(userAgentOverride) {
+    const hasNavigator = typeof navigator !== 'undefined';
+    if (!hasNavigator && !userAgentOverride) {
+        return {
+            id: null,
+            name: 'Microsoft Edge',
+            shortName: 'Edge',
+            inspectUrl: 'edge://inspect/#remote-debugging',
+            supported: true,
+            isMobile: false,
+            isTestSandbox: true,
+        };
+    }
+
+    const ua = String(userAgentOverride || (hasNavigator ? navigator.userAgent : '') || '');
+    const uaLower = ua.toLowerCase();
+    const brands = (hasNavigator && navigator.userAgentData && Array.isArray(navigator.userAgentData.brands))
+        ? navigator.userAgentData.brands.map((b) => String(b.brand || '').toLowerCase())
+        : [];
+    const isMobile = /android|iphone|ipad|ipod|mobile|iemobile|blackberry|opera mini/i.test(ua)
+        || Boolean(hasNavigator && navigator.userAgentData && navigator.userAgentData.mobile);
+
+    if (/samsungbrowser\//i.test(ua)) {
+        return { id: 'samsung', name: 'Samsung Internet', shortName: 'Samsung', inspectUrl: '', supported: false, isMobile: true, isTestSandbox: false };
+    }
+    if (/edg(?:a|ios|e)?\//i.test(ua) || brands.some((b) => b.includes('microsoft edge'))) {
+        return { ...SUPPORTED_BROWSER_META.edge, supported: !isMobile, isMobile, isTestSandbox: false };
+    }
+    if (/opr\/|opera\//i.test(ua) || brands.some((b) => b.includes('opera'))) {
+        return { id: 'opera', name: 'Opera', shortName: 'Opera', inspectUrl: '', supported: false, isMobile, isTestSandbox: false };
+    }
+    if (/vivaldi\//i.test(ua)) {
+        return { id: 'vivaldi', name: 'Vivaldi', shortName: 'Vivaldi', inspectUrl: '', supported: false, isMobile, isTestSandbox: false };
+    }
+    if (/firefox\/|fxios\//i.test(ua)) {
+        return { id: 'firefox', name: 'Mozilla Firefox', shortName: 'Firefox', inspectUrl: '', supported: false, isMobile, isTestSandbox: false };
+    }
+    if (/yabrowser\/|ucbrowser\//i.test(ua)) {
+        return { id: 'other', name: 'this browser', shortName: 'Other', inspectUrl: '', supported: false, isMobile, isTestSandbox: false };
+    }
+    if (
+        /chrome\/|crios\//i.test(ua)
+        || brands.some((b) => b.includes('google chrome') || b.includes('chromium'))
+    ) {
+        return { ...SUPPORTED_BROWSER_META.chrome, supported: !isMobile, isMobile, isTestSandbox: false };
+    }
+    if (/safari\//i.test(ua) && !uaLower.includes('android')) {
+        return { id: 'safari', name: 'Safari', shortName: 'Safari', inspectUrl: '', supported: false, isMobile, isTestSandbox: false };
+    }
+    return { id: 'other', name: 'this browser', shortName: 'Other', inspectUrl: '', supported: false, isMobile, isTestSandbox: false };
+}
+
+let detectedClientBrowser = detectClientBrowserSync();
+
+async function detectClientBrowserAsync() {
+    detectedClientBrowser = detectClientBrowserSync();
+    try {
+        if (
+            typeof navigator !== 'undefined'
+            && navigator.brave
+            && typeof navigator.brave.isBrave === 'function'
+        ) {
+            const isBrave = await navigator.brave.isBrave();
+            if (isBrave) {
+                detectedClientBrowser = {
+                    ...SUPPORTED_BROWSER_META.brave,
+                    supported: !detectedClientBrowser.isMobile,
+                    isMobile: detectedClientBrowser.isMobile,
+                    isTestSandbox: false,
+                };
+            }
+        }
+    } catch (err) {
+        // Ignore Brave probe errors
+    }
+    applyClientBrowserUi();
+    return detectedClientBrowser;
+}
+
+function getActiveBrowserLabel() {
+    return (detectedClientBrowser && detectedClientBrowser.name) || 'your browser';
+}
+
+function getActiveInspectUrl() {
+    return (detectedClientBrowser && detectedClientBrowser.inspectUrl) || 'edge://inspect/#remote-debugging';
+}
+
+function isRemoteHosted() {
+    if (typeof window === 'undefined' || !window.location) return false;
+    const host = String(window.location.hostname || '').toLowerCase();
+    const proto = String(window.location.protocol || '').toLowerCase();
+    if (!host || proto === 'file:') return false;
+    return host !== '127.0.0.1' && host !== 'localhost' && host !== '::1' && host !== '[::1]';
+}
+
+function loadSavedBridgeUrl() {
+    try {
+        if (typeof localStorage !== 'undefined') {
+            const saved = localStorage.getItem('web_agent_bridge_url');
+            if (saved && /^https?:\/\//i.test(saved.trim())) {
+                localBridgeUrl = saved.trim().replace(/\/+$/, '');
+            }
+        }
+    } catch (err) {
+        // Ignore storage restrictions
+    }
+    const bridgeInput = document.getElementById('localBridgeUrlInput');
+    if (bridgeInput && bridgeInput.value !== localBridgeUrl) {
+        bridgeInput.value = localBridgeUrl;
+    }
+}
+
+function getBrowserApiBaseUrl() {
+    if (!isRemoteHosted()) return '';
+    return localBridgeConnected ? localBridgeUrl : '';
+}
+
+function applyClientBrowserUi() {
+    const browser = detectedClientBrowser || detectClientBrowserSync();
+    const unsupportedBanner = document.getElementById('unsupportedBrowserBanner');
+    const unsupportedTitle = document.getElementById('unsupportedBrowserTitle');
+    const unsupportedMessage = document.getElementById('unsupportedBrowserMessage');
+    const navBadge = document.getElementById('navBrowserBadge');
+    const identityPill = document.getElementById('browserIdentityPill');
+    const identityDot = document.getElementById('browserIdentityDot');
+    const identityText = document.getElementById('browserIdentityText');
+    const composerHint = document.getElementById('composerBrowserHint');
+    const openBrowserLabel = document.getElementById('useOpenBrowserLabel');
+    const openBrowserCheckbox = document.getElementById('useOpenBrowserCheckbox');
+    const startBtn = document.getElementById('startExecutionButton');
+    const noticeTitleText = document.getElementById('openBrowserTitleText');
+    const copyBtn = document.getElementById('btnCopyEdgeInspect');
+    const inspectCode = document.getElementById('inspectUrlCode');
+    const warningLead = document.getElementById('permissionWarningLead');
+    const stepsList = document.getElementById('permissionStepsList');
+
+    if (browser.isTestSandbox) {
+        return;
+    }
+
+    if (!browser.supported) {
+        if (navBadge) navBadge.textContent = 'Unsupported';
+        if (identityPill) identityPill.className = 'pill pill-unsupported';
+        if (identityDot) identityDot.className = 'status-dot dot-rose';
+        if (identityText) identityText.textContent = `Unsupported: ${browser.name}`;
+        if (unsupportedBanner) unsupportedBanner.style.display = 'flex';
+        if (unsupportedTitle) {
+            unsupportedTitle.textContent = browser.isMobile
+                ? `Mobile browser (${browser.name}) is not supported`
+                : `We currently do not allow ${browser.name}`;
+        }
+        if (unsupportedMessage) {
+            unsupportedMessage.innerHTML = browser.isMobile
+                ? `We currently cannot run browser automation on mobile devices (<strong>${escapeHtml(browser.name)}</strong>). Please open this link on a laptop or desktop using <strong>Google Chrome</strong>, <strong>Microsoft Edge</strong>, or <strong>Brave</strong>.`
+                : `We currently do not allow <strong>${escapeHtml(browser.name)}</strong> for browser automation. Please switch to <strong>Google Chrome</strong>, <strong>Microsoft Edge</strong>, or <strong>Brave</strong>.`;
+        }
+        if (openBrowserCheckbox) {
+            openBrowserCheckbox.checked = false;
+            openBrowserCheckbox.disabled = true;
+        }
+        if (startBtn && !isTaskRunning) {
+            startBtn.disabled = true;
+            startBtn.title = 'Switch to Google Chrome, Microsoft Edge, or Brave to run browser tasks';
+        }
+        const noticeBox = document.getElementById('openBrowserSetupNotice');
+        if (noticeBox) noticeBox.style.display = 'none';
+        return;
+    }
+
+    if (unsupportedBanner) unsupportedBanner.style.display = 'none';
+    if (openBrowserCheckbox) openBrowserCheckbox.disabled = false;
+    if (startBtn && !isTaskRunning) {
+        startBtn.disabled = false;
+        startBtn.title = 'Start browser task';
+    }
+
+    if (navBadge) navBadge.textContent = browser.shortName;
+    if (identityPill) identityPill.className = 'pill pill-edge';
+    if (identityDot) identityDot.className = 'status-dot dot-sky';
+    if (identityText) identityText.textContent = browser.name;
+    if (composerHint) {
+        composerHint.textContent = `Describe your task — a new tab will open in ${browser.name} to run it`;
+    }
+    if (openBrowserLabel) {
+        openBrowserLabel.textContent = `Use Open ${browser.name} (Logged-In Sites)`;
+    }
+    if (noticeTitleText) {
+        noticeTitleText.textContent = `${browser.name} Permission Setup (Step-by-Step)`;
+    }
+    if (copyBtn && !copyBtn.textContent.startsWith('Copied!')) {
+        copyBtn.textContent = `Copy ${browser.inspectUrl}`;
+    }
+    if (inspectCode) {
+        inspectCode.textContent = browser.inspectUrl;
+    }
+    if (warningLead) {
+        warningLead.innerHTML = `To let this AI agent open a new tab and work inside your <strong>${escapeHtml(browser.name)}</strong> browser, please give this one-time permission:`;
+    }
+    if (stepsList) {
+        stepsList.innerHTML = `
+            <li>Click <strong>Copy Setup Link</strong> above to copy <code>${escapeHtml(browser.inspectUrl)}</code> (or click <strong>Open Setup Page</strong> if shown).</li>
+            <li>Open a new tab (<code>Ctrl+T</code> on Windows or <code>Cmd+T</code> on Mac), paste it in the address bar, and press <strong>Enter</strong>.</li>
+            <li>Tick the checkbox <strong>&ldquo;Allow remote debugging for this browser instance&rdquo;</strong>.</li>
+            <li>Come back here, type your task above, and press <strong>Enter</strong> &mdash; a new tab will open in ${escapeHtml(browser.name)}. Click <strong>Allow</strong> if ${escapeHtml(browser.name)} asks!</li>
+        `;
+    }
+}
 
 const SVG_ICONS = {
     bolt: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>',
@@ -123,6 +361,8 @@ let cachedEnvKeys = {
     openai: '',
     anthropic: '',
 };
+let cachedKeyConfigured = {};
+let isServerlessHost = false;
 
 const providerPortalMap = {
     openrouter: 'https://openrouter.ai/keys',
@@ -138,12 +378,20 @@ async function fetchEnvKeys() {
         if (response.ok) {
             const keysData = await response.json();
             cachedEnvKeys = { ...cachedEnvKeys, ...keysData };
+            cachedKeyConfigured = (keysData && keysData.configured && typeof keysData.configured === 'object')
+                ? keysData.configured
+                : {};
+            isServerlessHost = Boolean(keysData && keysData.serverless);
             syncCurrentProviderDisplay();
             syncStandbyModelIndicator();
         }
     } catch (err) {
         console.warn('Failed to load keys from env:', err);
     }
+}
+
+function hasConfiguredProvider(providerId) {
+    return Boolean(cachedEnvKeys[providerId] || cachedKeyConfigured[providerId]);
 }
 
 function getProviderStyleClass(providerId) {
@@ -157,27 +405,27 @@ function getProviderStyleClass(providerId) {
 }
 
 function resolveStandbyProviderInfo() {
-    if (cachedEnvKeys.gemini) return { provider: 'gemini', label: 'Google Gemini', short: 'Ready: Gemini' };
-    if (cachedEnvKeys.groq) return { provider: 'groq', label: 'Groq', short: 'Ready: Groq' };
-    if (cachedEnvKeys.openrouter) return { provider: 'openrouter', label: 'OpenRouter', short: 'Ready: OpenRouter' };
-    if (cachedEnvKeys.openai) return { provider: 'openai', label: 'OpenAI', short: 'Ready: OpenAI' };
-    if (cachedEnvKeys.anthropic) return { provider: 'anthropic', label: 'Anthropic Claude', short: 'Ready: Anthropic' };
+    if (hasConfiguredProvider('gemini')) return { provider: 'gemini', label: 'Google Gemini', short: 'Ready: Gemini' };
+    if (hasConfiguredProvider('groq')) return { provider: 'groq', label: 'Groq', short: 'Ready: Groq' };
+    if (hasConfiguredProvider('openrouter')) return { provider: 'openrouter', label: 'OpenRouter', short: 'Ready: OpenRouter' };
+    if (hasConfiguredProvider('openai')) return { provider: 'openai', label: 'OpenAI', short: 'Ready: OpenAI' };
+    if (hasConfiguredProvider('anthropic')) return { provider: 'anthropic', label: 'Anthropic Claude', short: 'Ready: Anthropic' };
     return { provider: '', label: 'Initializing', short: 'No API Key' };
 }
 
 function syncStandbyModelIndicator() {
     if (isTaskRunning) return;
     const configured = [];
-    if (cachedEnvKeys.gemini) configured.push('Gemini');
-    if (cachedEnvKeys.groq) configured.push('Groq');
-    if (cachedEnvKeys.openrouter) configured.push('OpenRouter');
+    if (hasConfiguredProvider('gemini')) configured.push('Gemini');
+    if (hasConfiguredProvider('groq')) configured.push('Groq');
+    if (hasConfiguredProvider('openrouter')) configured.push('OpenRouter');
 
     const chainPill = document.getElementById('engineChainPill');
     if (chainPill) {
         if (configured.length > 0) {
             chainPill.innerHTML = `${SVG_ICONS.bolt}<span>Tri-Engine (${escapeHtml(configured.join(' ➔ '))})</span>`;
-        } else if (cachedEnvKeys.openai || cachedEnvKeys.anthropic) {
-            const single = cachedEnvKeys.openai ? 'OpenAI' : 'Anthropic';
+        } else if (hasConfiguredProvider('openai') || hasConfiguredProvider('anthropic')) {
+            const single = hasConfiguredProvider('openai') ? 'OpenAI' : 'Anthropic';
             chainPill.innerHTML = `${SVG_ICONS.bolt}<span>Single-Engine (${escapeHtml(single)})</span>`;
         } else {
             chainPill.innerHTML = `${SVG_ICONS.bolt}<span>Tri-Engine (No Engine Configured)</span>`;
@@ -244,9 +492,12 @@ function syncCurrentProviderDisplay() {
         if (savedKey) {
             statusTag.className = 'env-tag-badge badge-set';
             statusTag.textContent = 'Set in .env';
+        } else if (cachedKeyConfigured[currentProvider]) {
+            statusTag.className = 'env-tag-badge badge-set';
+            statusTag.textContent = 'Configured on Server';
         } else {
             statusTag.className = 'env-tag-badge badge-empty';
-            statusTag.textContent = 'Not in .env';
+            statusTag.textContent = isServerlessHost ? 'Not configured' : 'Not in .env';
         }
     }
 }
@@ -432,6 +683,10 @@ function onOpenBrowserModeChanged() {
     const noticeBox = document.getElementById('openBrowserSetupNotice');
     const useOpen = Boolean(openBrowserCheckbox && openBrowserCheckbox.checked);
 
+    if (useOpen) {
+        useCloudBrowserSelected = false;
+    }
+
     if (backgroundCheckbox) {
         if (useOpen) {
             backgroundCheckbox.dataset.prevChecked = backgroundCheckbox.checked ? '1' : '0';
@@ -446,46 +701,171 @@ function onOpenBrowserModeChanged() {
     }
 
     if (noticeBox) {
-        noticeBox.style.display = useOpen ? 'flex' : 'none';
+        const supported = detectedClientBrowser.isTestSandbox || detectedClientBrowser.supported;
+        noticeBox.style.display = (useOpen && supported) ? 'flex' : 'none';
     }
 
-    if (useOpen) {
+    if (useOpen && (detectedClientBrowser.isTestSandbox || detectedClientBrowser.supported)) {
         refreshOpenBrowserStatus();
     }
+}
+
+async function fetchWithTimeout(url, opts = {}, timeoutMs = 2500) {
+    if (typeof AbortController !== 'undefined') {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
+        try {
+            return await fetch(url, { ...opts, signal: controller.signal });
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+    return await fetch(url, opts);
 }
 
 async function refreshOpenBrowserStatus() {
     const badge = document.getElementById('openBrowserStatusBadge');
     const copyBtn = document.getElementById('btnCopyEdgeInspect');
+    const openInspectBtn = document.getElementById('btnOpenBrowserInspect');
     const instructions = document.getElementById('openBrowserInstructions');
+    const bridgeBox = document.getElementById('cloudBridgeWarningBox');
+    const cloudBtn = document.getElementById('btnSwitchCloudBrowser');
     if (!badge) return;
-    badge.className = 'open-browser-status-badge status-pending';
-    badge.textContent = 'Checking Microsoft Edge...';
 
+    const browser = detectedClientBrowser || detectClientBrowserSync();
+    const browserLabel = getActiveBrowserLabel();
+    const inspectUrl = getActiveInspectUrl();
+    const querySuffix = browser.id ? `?browser=${encodeURIComponent(browser.id)}` : '';
+
+    badge.className = 'open-browser-status-badge status-pending';
+    badge.textContent = `Checking ${browserLabel}...`;
+
+    if (isRemoteHosted()) {
+        loadSavedBridgeUrl();
+        try {
+            const bridgeRes = await fetchWithTimeout(`${localBridgeUrl}/api/browser-status${querySuffix}`, {}, 2500);
+            if (bridgeRes.ok) {
+                localBridgeConnected = true;
+                const status = await bridgeRes.json();
+                if (bridgeBox) bridgeBox.style.display = 'none';
+                renderBrowserStatusResult(status, browserLabel, inspectUrl, badge, copyBtn, openInspectBtn, instructions, true);
+                return;
+            }
+        } catch (bridgeErr) {
+            localBridgeConnected = false;
+        }
+
+        // Check same-origin server status to learn whether Cloud Browser fallback is available
+        try {
+            const serverRes = await fetch(`/api/browser-status${querySuffix}`);
+            if (serverRes.ok) {
+                const serverStatus = await serverRes.json();
+                cloudBrowserAvailable = Boolean(serverStatus && serverStatus.cloud_browser_available);
+            }
+        } catch (err) {
+            cloudBrowserAvailable = false;
+        }
+
+        if (bridgeBox) bridgeBox.style.display = 'flex';
+        if (cloudBtn) cloudBtn.style.display = cloudBrowserAvailable ? 'inline-flex' : 'none';
+        if (openInspectBtn) openInspectBtn.style.display = 'none';
+        if (copyBtn) copyBtn.style.display = 'inline-flex';
+        if (instructions) instructions.style.display = 'block';
+        badge.className = 'open-browser-status-badge status-warn';
+        badge.textContent = `Needs Local Connector for ${browserLabel}`;
+        return;
+    }
+
+    if (bridgeBox) bridgeBox.style.display = 'none';
     try {
-        const res = await fetch('/api/browser-status');
+        const res = await fetch(`/api/browser-status${querySuffix}`);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const status = await res.json();
-        if (status.ambiguous) {
-            badge.className = 'open-browser-status-badge status-warn';
-            badge.textContent = `Multiple browsers ready (${(status.browsers || []).join(', ')})`;
-            if (copyBtn) copyBtn.style.display = 'none';
-            if (instructions) instructions.style.display = 'block';
-        } else if (status.ready) {
-            badge.className = 'open-browser-status-badge status-ready';
-            badge.textContent = `Ready: ${(status.browsers || ['Microsoft Edge']).join(', ')}`;
-            if (copyBtn) copyBtn.style.display = 'none';
-            if (instructions) instructions.style.display = 'none';
-        } else {
-            badge.className = 'open-browser-status-badge status-warn';
-            badge.textContent = 'Needs remote debugging toggle in Microsoft Edge';
-            if (copyBtn) copyBtn.style.display = 'inline-flex';
-            if (instructions) instructions.style.display = 'block';
-        }
+        renderBrowserStatusResult(status, browserLabel, inspectUrl, badge, copyBtn, openInspectBtn, instructions, !browser.isTestSandbox);
     } catch (err) {
         badge.className = 'open-browser-status-badge status-pending';
         badge.textContent = 'Status unavailable';
     }
+}
+
+function renderBrowserStatusResult(status, browserLabel, inspectUrl, badge, copyBtn, openInspectBtn, instructions, allowOpenButton) {
+    if (status && status.supported === false) {
+        badge.className = 'open-browser-status-badge status-warn';
+        badge.textContent = status.message || `${browserLabel} is not supported`;
+        if (copyBtn) copyBtn.style.display = 'none';
+        if (openInspectBtn) openInspectBtn.style.display = 'none';
+        if (instructions) instructions.style.display = 'none';
+        return;
+    }
+
+    if (status.ambiguous) {
+        badge.className = 'open-browser-status-badge status-warn';
+        badge.textContent = `Multiple browsers ready (${(status.browsers || []).join(', ')})`;
+        if (copyBtn) copyBtn.style.display = 'none';
+        if (openInspectBtn) openInspectBtn.style.display = 'none';
+        if (instructions) instructions.style.display = 'block';
+    } else if (status.ready) {
+        badge.className = 'open-browser-status-badge status-ready';
+        badge.textContent = `Ready: ${(status.browsers || [browserLabel]).join(', ')}`;
+        if (copyBtn) copyBtn.style.display = 'none';
+        if (openInspectBtn) openInspectBtn.style.display = 'none';
+        if (instructions) instructions.style.display = 'none';
+    } else {
+        badge.className = 'open-browser-status-badge status-warn';
+        badge.textContent = `Needs permission in ${browserLabel}`;
+        if (copyBtn) {
+            copyBtn.style.display = 'inline-flex';
+            copyBtn.textContent = `Copy ${inspectUrl}`;
+        }
+        if (openInspectBtn) openInspectBtn.style.display = allowOpenButton ? 'inline-flex' : 'none';
+        if (instructions) instructions.style.display = 'block';
+    }
+}
+
+async function saveAndRecheckLocalBridge() {
+    const input = document.getElementById('localBridgeUrlInput');
+    if (input && input.value.trim()) {
+        localBridgeUrl = input.value.trim().replace(/\/+$/, '');
+        try {
+            if (typeof localStorage !== 'undefined') {
+                localStorage.setItem('web_agent_bridge_url', localBridgeUrl);
+            }
+        } catch (err) {
+            // Ignore storage errors
+        }
+    }
+    await refreshOpenBrowserStatus();
+}
+
+function enableCloudBrowserMode() {
+    useCloudBrowserSelected = true;
+    const openBrowserCheckbox = document.getElementById('useOpenBrowserCheckbox');
+    if (openBrowserCheckbox) {
+        openBrowserCheckbox.checked = false;
+        onOpenBrowserModeChanged();
+    }
+    showUiToast('Switched to Cloud Browser mode.', 'success');
+}
+
+async function openBrowserInspectTab() {
+    const browser = detectedClientBrowser || detectClientBrowserSync();
+    const browserId = browser.id || 'edge';
+    const baseUrl = getBrowserApiBaseUrl();
+    try {
+        const res = await fetch(`${baseUrl}/api/open-browser-inspect`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ browser: browserId }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.success) {
+            showUiToast(`Opened ${getActiveInspectUrl()} in ${getActiveBrowserLabel()}. Tick Allow remote debugging!`, 'success');
+            return;
+        }
+    } catch (err) {
+        // Fallback to copy instructions below
+    }
+    await copyEdgeInspectUrl();
 }
 
 async function copyTextToClipboard(rawText) {
@@ -518,22 +898,23 @@ async function copyTextToClipboard(rawText) {
 }
 
 async function copyEdgeInspectUrl() {
-    const edgeUrl = 'edge://inspect/#remote-debugging';
+    const inspectUrl = getActiveInspectUrl();
+    const browserLabel = getActiveBrowserLabel();
     const copyBtn = document.getElementById('btnCopyEdgeInspect');
     const badge = document.getElementById('openBrowserStatusBadge');
-    const copied = await copyTextToClipboard(edgeUrl);
+    const copied = await copyTextToClipboard(inspectUrl);
 
     if (copyBtn) {
-        copyBtn.textContent = copied ? 'Copied! Paste in a new Edge tab' : 'edge://inspect/#remote-debugging';
+        copyBtn.textContent = copied ? `Copied! Paste in a new ${browserLabel} tab` : inspectUrl;
         setTimeout(() => {
-            copyBtn.textContent = 'Copy edge://inspect/#remote-debugging';
+            copyBtn.textContent = `Copy ${inspectUrl}`;
         }, 3500);
     }
     if (badge) {
         badge.className = 'open-browser-status-badge status-warn';
         badge.textContent = copied
-            ? 'Copied! Press Ctrl+T in Edge, paste, press Enter & tick Allow'
-            : 'Open Ctrl+T in Edge and type edge://inspect/#remote-debugging';
+            ? `Copied! Press Ctrl+T in ${browserLabel}, paste, press Enter & tick Allow`
+            : `Open Ctrl+T in ${browserLabel} and type ${inspectUrl}`;
     }
 }
 
@@ -638,6 +1019,7 @@ function renderAttachedDocumentPanel() {
 
 function applyDocumentStatusFromServer(data) {
     if (!data || typeof data !== 'object') return;
+    const prevRaw = attachedDocumentState.rawContent || '';
     attachedDocumentState = {
         hasDocument: Boolean(data.has_document),
         docId: data.doc_id || null,
@@ -646,6 +1028,7 @@ function applyDocumentStatusFromServer(data) {
         lineCount: Number(data.line_count || 0),
         fieldCount: Number(data.field_count || 0),
         preview: data.preview || '',
+        rawContent: data.has_document ? prevRaw : '',
         useDocument: Boolean(data.use_document),
     };
     renderAttachedDocumentPanel();
@@ -728,6 +1111,7 @@ async function uploadDocumentFile(file) {
             showDocumentUploadFeedback(packet.error || 'Failed to upload document.', true);
             return false;
         }
+        attachedDocumentState.rawContent = textContent;
         applyDocumentStatusFromServer(packet);
         showDocumentUploadFeedback(`Attached "${packet.filename}"`, false);
         return true;
@@ -804,6 +1188,16 @@ function triggerBrowserWorkflow() {
         return;
     }
 
+    if (detectedClientBrowser && !detectedClientBrowser.isTestSandbox && !detectedClientBrowser.supported) {
+        showUiToast(
+            `We currently do not allow ${getActiveBrowserLabel()}. Please switch to Google Chrome, Microsoft Edge, or Brave.`,
+            'warn'
+        );
+        const banner = document.getElementById('unsupportedBrowserBanner');
+        if (banner && banner.scrollIntoView) banner.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        return;
+    }
+
     const useDocToggle = document.getElementById('useAttachedDocToggle');
     const useDocument = Boolean(useDocToggle ? useDocToggle.checked : attachedDocumentState.useDocument);
     if (useDocument && !attachedDocumentState.hasDocument) {
@@ -817,6 +1211,23 @@ function triggerBrowserWorkflow() {
     const openBrowserCheckbox = document.getElementById('useOpenBrowserCheckbox');
     const useOpenBrowser = Boolean(openBrowserCheckbox && openBrowserCheckbox.checked);
     const effectiveBackground = useOpenBrowser ? false : isBackground;
+    const remoteHost = isRemoteHosted();
+    const browserApiBase = getBrowserApiBaseUrl();
+
+    if (remoteHost && useOpenBrowser && !localBridgeConnected) {
+        showUiToast(
+            `Start the Local Browser Connector (python bootstrap.py) on your laptop first so this cloud page can open a tab in ${getActiveBrowserLabel()}.`,
+            'warn'
+        );
+        const bridgeBox = document.getElementById('cloudBridgeWarningBox');
+        if (bridgeBox) {
+            bridgeBox.style.display = 'flex';
+            if (bridgeBox.scrollIntoView) bridgeBox.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+        refreshOpenBrowserStatus();
+        return;
+    }
+
     const triggerTaskButton = document.getElementById('startExecutionButton');
     const stopTaskButton = document.getElementById('stopExecutionButton');
     const logsDisplaySection = document.getElementById('liveTerminalCard');
@@ -831,6 +1242,7 @@ function triggerBrowserWorkflow() {
 
     isStoppingTask = false;
     isTaskRunning = true;
+    activeExecutionBaseUrl = browserApiBase;
     hideTaskHistory();
 
     logsDisplaySection.style.display = 'flex';
@@ -858,11 +1270,19 @@ function triggerBrowserWorkflow() {
     }
 
     let hasFetchedOutcomeHistory = false;
-    const refreshHistoryAfterOutcome = () => {
+    const refreshHistoryAfterOutcome = (outcomeSuccess) => {
         isTaskRunning = false;
         if (!hasFetchedOutcomeHistory) {
             hasFetchedOutcomeHistory = true;
-            fetchTaskHistory();
+            if (activeExecutionBaseUrl && typeof outcomeSuccess === 'boolean') {
+                fetch('/api/history', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ task: directiveQuery, succeeded: outcomeSuccess }),
+                }).catch(() => {}).finally(() => fetchTaskHistory());
+            } else {
+                fetchTaskHistory();
+            }
         }
     };
 
@@ -883,141 +1303,180 @@ function triggerBrowserWorkflow() {
         refreshHistoryAfterOutcome();
     };
 
-    let connectionUrl = `/api/run?task=${encodeURIComponent(directiveQuery)}&background_mode=${effectiveBackground}&headless=${effectiveBackground}&browser_mode=${useOpenBrowser ? 'attached' : 'isolated'}&use_document=${useDocument}`;
+    const modeValue = useOpenBrowser ? 'attached' : (useCloudBrowserSelected ? 'cloud' : 'isolated');
+    let connectionUrl = `${browserApiBase}/api/run?task=${encodeURIComponent(directiveQuery)}&background_mode=${effectiveBackground}&headless=${effectiveBackground}&browser_mode=${modeValue}&use_document=${useDocument}`;
+    if (detectedClientBrowser && detectedClientBrowser.id) {
+        connectionUrl += `&browser=${encodeURIComponent(detectedClientBrowser.id)}`;
+    }
     if (useDocument && attachedDocumentState.docId) {
         connectionUrl += `&doc_id=${encodeURIComponent(attachedDocumentState.docId)}`;
     }
-    try {
-        activeLiveStreamConnection = new EventSource(connectionUrl);
-    } catch (streamInitFault) {
-        appendLogItem(`Failed to start task stream: ${streamInitFault.message}`, 'entry-err');
-        finishTaskStreamUi();
+
+    const openTaskEventSource = () => {
+        try {
+            activeLiveStreamConnection = new EventSource(connectionUrl);
+        } catch (streamInitFault) {
+            appendLogItem(`Failed to start task stream: ${streamInitFault.message}`, 'entry-err');
+            finishTaskStreamUi();
+            return;
+        }
+
+        activeLiveStreamConnection.onmessage = (eventPacket) => {
+            try {
+                const receivedPacket = JSON.parse(eventPacket.data);
+                const activeBrowserName = getActiveBrowserLabel();
+                if (receivedPacket.type === 'status') {
+                    appendLogItem(receivedPacket.text || '', 'entry-status');
+                } else if (receivedPacket.type === 'model_status') {
+                    updateActiveModelDisplay(receivedPacket);
+                    if (receivedPacket.text) {
+                        appendLogItem(
+                            receivedPacket.text,
+                            receivedPacket.status === 'switched' ? 'entry-switch' : 'entry-status'
+                        );
+                    }
+                } else if (receivedPacket.type === 'log') {
+                    if (receivedPacket.text !== undefined && receivedPacket.text !== null) {
+                        appendLogItem(receivedPacket.text);
+                    }
+                } else if (receivedPacket.type === 'verification_required') {
+                    const card = document.getElementById('humanVerificationCard');
+                    const promptDesc = document.getElementById('verificationPromptMessage');
+                    const confirmBtn = document.getElementById('btnConfirmVerification');
+
+                    if (card) {
+                        card.style.display = 'block';
+                        card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                    }
+                    if (promptDesc) {
+                        const challengeReason = receivedPacket.reason || 'CAPTCHA / bot-detection challenge detected on page.';
+                        promptDesc.innerHTML = `<strong>${escapeHtml(challengeReason)}</strong><br>Please switch to your open <strong>${escapeHtml(activeBrowserName)}</strong> browser window, complete the verification, and click <strong>Done</strong> below to continue.`;
+                    }
+                    if (confirmBtn) {
+                        confirmBtn.disabled = false;
+                        confirmBtn.innerHTML = `${SVG_ICONS.check}<span>Done (Continue Task)</span>`;
+                    }
+                    appendLogItem(`[Verification Required] ${receivedPacket.reason || `Human verification required in ${activeBrowserName}.`}`, 'entry-warn');
+                } else if (receivedPacket.type === 'verification_completed') {
+                    const card = document.getElementById('humanVerificationCard');
+                    if (card) {
+                        card.style.display = 'none';
+                    }
+                    appendLogItem(receivedPacket.text || 'Verification confirmed. Resuming browser agent...', 'entry-status');
+                } else if (receivedPacket.type === 'missing_info_required') {
+                    const card = document.getElementById('missingInfoWarningCard');
+                    const fieldsEl = document.getElementById('missingInfoFieldsText');
+                    const promptDesc = document.getElementById('missingInfoPromptMessage');
+                    const continueBtn = document.getElementById('btnContinueMissingInfo');
+                    const missingFields = (receivedPacket.missing_fields || '').trim();
+                    const detailsText = (receivedPacket.details || '').trim();
+
+                    if (fieldsEl) {
+                        if (missingFields) {
+                            fieldsEl.style.display = 'block';
+                            fieldsEl.textContent = `Missing field(s): ${missingFields}`;
+                        } else {
+                            fieldsEl.style.display = 'none';
+                            fieldsEl.textContent = '';
+                        }
+                    }
+                    if (promptDesc) {
+                        const extra = detailsText ? `<br><span>${escapeHtml(detailsText)}</span>` : '';
+                        promptDesc.innerHTML = `I don't know this information. Please enter it there in <strong>${escapeHtml(activeBrowserName)}</strong> and press <strong>Continue</strong> — I will continue my work.${extra}`;
+                    }
+                    if (continueBtn) {
+                        continueBtn.disabled = false;
+                        continueBtn.innerHTML = `${SVG_ICONS.play}<span>Continue</span>`;
+                    }
+                    if (card) {
+                        card.style.display = 'block';
+                        card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                    }
+                    const fieldPrefix = missingFields ? `[${missingFields}] ` : '';
+                    appendLogItem(
+                        `[Missing Info] ${fieldPrefix}I don't know this information. Please enter it there and press Continue — I will continue my work.`,
+                        'entry-warn'
+                    );
+                } else if (receivedPacket.type === 'missing_info_completed') {
+                    hideMissingInfoWarningCard();
+                    appendLogItem(receivedPacket.text || 'Continue clicked — resuming browser agent...', 'entry-status');
+                } else if (receivedPacket.type === 'result') {
+                    const card = document.getElementById('humanVerificationCard');
+                    if (card) card.style.display = 'none';
+                    hideMissingInfoWarningCard();
+                    const resultText = String(receivedPacket.text ?? '');
+                    retainedResearchOutput = resultText;
+                    if (summaryDisplayCard) summaryDisplayCard.style.display = 'flex';
+                    if (summaryContentContainer) summaryContentContainer.innerHTML = renderSafeMarkdown(resultText);
+                    const statusHeadingElement = document.getElementById('summaryStatusHeading');
+                    if (statusHeadingElement) {
+                        if (receivedPacket.success) {
+                            statusHeadingElement.innerHTML = `${SVG_ICONS.check}<span>Task Completed Successfully</span>`;
+                            statusHeadingElement.style.color = '#38bdf8';
+                        } else {
+                            statusHeadingElement.innerHTML = '<span>Task Finished with Notice</span>';
+                            statusHeadingElement.style.color = '#fbbf24';
+                        }
+                    }
+                    refreshHistoryAfterOutcome(Boolean(receivedPacket.success));
+                } else if (receivedPacket.type === 'stopped') {
+                    const card = document.getElementById('humanVerificationCard');
+                    if (card) card.style.display = 'none';
+                    hideMissingInfoWarningCard();
+                    appendLogItem(`${receivedPacket.text || 'Task and browser agent stopped by user.'}`, 'entry-err');
+                    refreshHistoryAfterOutcome(false);
+                } else if (receivedPacket.type === 'error' || receivedPacket.type === 'api_limit') {
+                    const card = document.getElementById('humanVerificationCard');
+                    if (card) card.style.display = 'none';
+                    hideMissingInfoWarningCard();
+                    appendLogItem(receivedPacket.text || 'An error occurred during task execution.', 'entry-err');
+                    refreshHistoryAfterOutcome(false);
+                } else if (receivedPacket.type === 'done') {
+                    finishTaskStreamUi();
+                }
+            } catch (parseFault) {
+                appendLogItem(`Stream parsing notice: ${eventPacket.data}`);
+            }
+        };
+
+        activeLiveStreamConnection.onerror = () => {
+            if (!isStoppingTask && activeLiveStreamConnection !== null) {
+                appendLogItem('Stream connection concluded.', 'entry-warn');
+                finishTaskStreamUi();
+            }
+        };
+    };
+
+    // If running via a remote bridge and Attached Document Mode is ON with locally-read text, sync to bridge first
+    if (browserApiBase && useDocument && attachedDocumentState.rawContent) {
+        fetch(`${browserApiBase}/api/document`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                filename: attachedDocumentState.filename || 'document.txt',
+                content: attachedDocumentState.rawContent,
+            }),
+        })
+            .then((r) => r.json())
+            .then((docData) => {
+                if (docData && docData.doc_id) {
+                    connectionUrl = connectionUrl.replace(/([?&])doc_id=[^&]*/, `$1doc_id=${encodeURIComponent(docData.doc_id)}`);
+                    if (!connectionUrl.includes('doc_id=')) {
+                        connectionUrl += `&doc_id=${encodeURIComponent(docData.doc_id)}`;
+                    }
+                }
+                return fetch(`${browserApiBase}/api/document/toggle`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ enabled: true }),
+                });
+            })
+            .catch(() => {})
+            .finally(() => openTaskEventSource());
         return;
     }
 
-    activeLiveStreamConnection.onmessage = (eventPacket) => {
-        try {
-            const receivedPacket = JSON.parse(eventPacket.data);
-            if (receivedPacket.type === 'status') {
-                appendLogItem(receivedPacket.text || '', 'entry-status');
-            } else if (receivedPacket.type === 'model_status') {
-                updateActiveModelDisplay(receivedPacket);
-                if (receivedPacket.text) {
-                    appendLogItem(
-                        receivedPacket.text,
-                        receivedPacket.status === 'switched' ? 'entry-switch' : 'entry-status'
-                    );
-                }
-            } else if (receivedPacket.type === 'log') {
-                if (receivedPacket.text !== undefined && receivedPacket.text !== null) {
-                    appendLogItem(receivedPacket.text);
-                }
-            } else if (receivedPacket.type === 'verification_required') {
-                const card = document.getElementById('humanVerificationCard');
-                const promptDesc = document.getElementById('verificationPromptMessage');
-                const confirmBtn = document.getElementById('btnConfirmVerification');
-
-                if (card) {
-                    card.style.display = 'block';
-                    card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-                }
-                if (promptDesc) {
-                    const challengeReason = receivedPacket.reason || 'CAPTCHA / bot-detection challenge detected on page.';
-                    promptDesc.innerHTML = `<strong>${escapeHtml(challengeReason)}</strong><br>Please switch to your open <strong>Microsoft Edge</strong> browser window, complete the verification, and click <strong>Done</strong> below to continue.`;
-                }
-                if (confirmBtn) {
-                    confirmBtn.disabled = false;
-                    confirmBtn.innerHTML = `${SVG_ICONS.check}<span>Done (Continue Task)</span>`;
-                }
-                appendLogItem(`[Verification Required] ${receivedPacket.reason || 'Human verification required in Edge browser.'}`, 'entry-warn');
-            } else if (receivedPacket.type === 'verification_completed') {
-                const card = document.getElementById('humanVerificationCard');
-                if (card) {
-                    card.style.display = 'none';
-                }
-                appendLogItem(receivedPacket.text || 'Verification confirmed. Resuming browser agent...', 'entry-status');
-            } else if (receivedPacket.type === 'missing_info_required') {
-                const card = document.getElementById('missingInfoWarningCard');
-                const fieldsEl = document.getElementById('missingInfoFieldsText');
-                const promptDesc = document.getElementById('missingInfoPromptMessage');
-                const continueBtn = document.getElementById('btnContinueMissingInfo');
-                const missingFields = (receivedPacket.missing_fields || '').trim();
-                const detailsText = (receivedPacket.details || '').trim();
-
-                if (fieldsEl) {
-                    if (missingFields) {
-                        fieldsEl.style.display = 'block';
-                        fieldsEl.textContent = `Missing field(s): ${missingFields}`;
-                    } else {
-                        fieldsEl.style.display = 'none';
-                        fieldsEl.textContent = '';
-                    }
-                }
-                if (promptDesc) {
-                    const extra = detailsText ? `<br><span>${escapeHtml(detailsText)}</span>` : '';
-                    promptDesc.innerHTML = `I don't know this information. Please enter it there in <strong>Microsoft Edge</strong> and press <strong>Continue</strong> — I will continue my work.${extra}`;
-                }
-                if (continueBtn) {
-                    continueBtn.disabled = false;
-                    continueBtn.innerHTML = `${SVG_ICONS.play}<span>Continue</span>`;
-                }
-                if (card) {
-                    card.style.display = 'block';
-                    card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-                }
-                const fieldPrefix = missingFields ? `[${missingFields}] ` : '';
-                appendLogItem(
-                    `[Missing Info] ${fieldPrefix}I don't know this information. Please enter it there and press Continue — I will continue my work.`,
-                    'entry-warn'
-                );
-            } else if (receivedPacket.type === 'missing_info_completed') {
-                hideMissingInfoWarningCard();
-                appendLogItem(receivedPacket.text || 'Continue clicked — resuming browser agent...', 'entry-status');
-            } else if (receivedPacket.type === 'result') {
-                const card = document.getElementById('humanVerificationCard');
-                if (card) card.style.display = 'none';
-                hideMissingInfoWarningCard();
-                const resultText = String(receivedPacket.text ?? '');
-                retainedResearchOutput = resultText;
-                if (summaryDisplayCard) summaryDisplayCard.style.display = 'flex';
-                if (summaryContentContainer) summaryContentContainer.innerHTML = renderSafeMarkdown(resultText);
-                const statusHeadingElement = document.getElementById('summaryStatusHeading');
-                if (statusHeadingElement) {
-                    if (receivedPacket.success) {
-                        statusHeadingElement.innerHTML = `${SVG_ICONS.check}<span>Task Completed Successfully</span>`;
-                        statusHeadingElement.style.color = '#38bdf8';
-                    } else {
-                        statusHeadingElement.innerHTML = '<span>Task Finished with Notice</span>';
-                        statusHeadingElement.style.color = '#fbbf24';
-                    }
-                }
-                refreshHistoryAfterOutcome();
-            } else if (receivedPacket.type === 'stopped') {
-                const card = document.getElementById('humanVerificationCard');
-                if (card) card.style.display = 'none';
-                hideMissingInfoWarningCard();
-                appendLogItem(`${receivedPacket.text || 'Task and browser agent stopped by user.'}`, 'entry-err');
-                refreshHistoryAfterOutcome();
-            } else if (receivedPacket.type === 'error' || receivedPacket.type === 'api_limit') {
-                const card = document.getElementById('humanVerificationCard');
-                if (card) card.style.display = 'none';
-                hideMissingInfoWarningCard();
-                appendLogItem(receivedPacket.text || 'An error occurred during task execution.', 'entry-err');
-                refreshHistoryAfterOutcome();
-            } else if (receivedPacket.type === 'done') {
-                finishTaskStreamUi();
-            }
-        } catch (parseFault) {
-            appendLogItem(`Stream parsing notice: ${eventPacket.data}`);
-        }
-    };
-
-    activeLiveStreamConnection.onerror = () => {
-        if (!isStoppingTask && activeLiveStreamConnection !== null) {
-            appendLogItem('Stream connection concluded.', 'entry-warn');
-            finishTaskStreamUi();
-        }
-    };
+    openTaskEventSource();
 }
 
 async function stopBrowserWorkflow() {
@@ -1048,7 +1507,7 @@ async function stopBrowserWorkflow() {
     }
 
     try {
-        const res = await fetch('/api/stop', {
+        const res = await fetch(`${activeExecutionBaseUrl || ''}/api/stop`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({}),
@@ -1114,7 +1573,7 @@ async function confirmVerificationDone() {
     }
 
     try {
-        const res = await fetch('/api/resume-verification', {
+        const res = await fetch(`${activeExecutionBaseUrl || ''}/api/resume-verification`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({}),
@@ -1149,7 +1608,7 @@ async function continueMissingInfo() {
     }
 
     try {
-        const res = await fetch('/api/continue-missing-info', {
+        const res = await fetch(`${activeExecutionBaseUrl || ''}/api/continue-missing-info`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({}),
@@ -1313,10 +1772,18 @@ async function sendUserQuery() {
 }
 
 document.addEventListener('DOMContentLoaded', () => {
+    loadSavedBridgeUrl();
+    applyClientBrowserUi();
     fetchEnvKeys();
     fetchTaskHistory();
     fetchAttachedDocumentStatus();
     onOpenBrowserModeChanged();
+    detectClientBrowserAsync().then(() => {
+        const openBrowserCheckbox = document.getElementById('useOpenBrowserCheckbox');
+        if (openBrowserCheckbox && openBrowserCheckbox.checked && detectedClientBrowser.supported) {
+            refreshOpenBrowserStatus();
+        }
+    });
 
     const dropZone = document.getElementById('documentDropZone');
     if (dropZone && dropZone.addEventListener) {
@@ -1361,7 +1828,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const taskDirectiveBox = document.getElementById('taskDirectiveInputBox');
     if (taskDirectiveBox && taskDirectiveBox.addEventListener) {
         taskDirectiveBox.addEventListener('keydown', (keyboardEvent) => {
-            if ((keyboardEvent.ctrlKey || keyboardEvent.metaKey) && keyboardEvent.key === 'Enter') {
+            if (keyboardEvent.key === 'Enter' && !keyboardEvent.shiftKey && !keyboardEvent.isComposing) {
                 keyboardEvent.preventDefault();
                 if (!isTaskRunning) {
                     triggerBrowserWorkflow();

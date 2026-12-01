@@ -13,8 +13,9 @@ from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Stream
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from core_config.environment_loader import ConfigRegistry, VaultManager
+from core_config.environment_loader import ConfigRegistry, VaultManager, is_serverless_environment
 from core_config.history_db import TaskHistoryDatabase
+from core_config.supabase_store import SupabaseStore
 from agent_core.stream_collector import ConsoleLogCollector
 from agent_core.provider_failover import (
     ResilientModelBridge,
@@ -36,11 +37,15 @@ from agent_core.navigation_driver import (
     build_verification_controller,
     detect_open_browser_debugging,
     ensure_attached_working_tab,
+    ensure_browser_debugging_ready,
     ensure_edge_debugging_ready,
     format_browser_connection_guidance,
+    get_browser_spec,
     normalize_browser_mode,
+    open_browser_inspect_page,
     open_edge_inspect_page,
     prepare_agent_workspace,
+    resolve_browser_id,
 )
 from browser_use import Agent
 
@@ -91,12 +96,24 @@ async def serve_brand_mark(incoming_call):
 
 async def get_keys_action(incoming_call):
     ConfigRegistry.sync_environment()
-    return JSONResponse({
+    raw_keys = {
         "openrouter": ConfigRegistry.lookup_secret("OPENROUTER_API_KEY") or "",
         "gemini": ConfigRegistry.lookup_secret("GOOGLE_API_KEY", "GEMINI_API_KEY") or "",
         "groq": ConfigRegistry.lookup_secret("GROQ_API_KEY") or "",
         "openai": ConfigRegistry.lookup_secret("OPENAI_API_KEY") or "",
         "anthropic": ConfigRegistry.lookup_secret("ANTHROPIC_API_KEY") or "",
+    }
+    configured = {k: bool(v) for k, v in raw_keys.items()}
+    serverless = is_serverless_environment()
+    expose_on_serverless = _parse_bool_flag(os.getenv("ALLOW_PUBLIC_KEY_READ"), default=False)
+    if serverless and not expose_on_serverless:
+        returned_keys = {k: "" for k in raw_keys}
+    else:
+        returned_keys = dict(raw_keys)
+    return JSONResponse({
+        **returned_keys,
+        "configured": configured,
+        "serverless": serverless,
     })
 
 
@@ -374,8 +391,19 @@ async def browser_agent_stream(incoming_call):
         or incoming_call.query_params.get("headless", "false")
     ).lower() == "true"
     use_open_flag = incoming_call.query_params.get("use_open_browser", "false").lower() == "true"
+    raw_browser_param = (
+        incoming_call.query_params.get("browser")
+        or incoming_call.headers.get("x-client-browser")
+        or ""
+    ).strip() or None
+
     try:
+        requested_browser_id = resolve_browser_id(raw_browser_param)
         browser_mode = "attached" if use_open_flag else normalize_browser_mode(incoming_call.query_params.get("browser_mode"))
+        if requested_browser_id is None and browser_mode == "attached":
+            raw_mode_val = (incoming_call.query_params.get("browser_mode") or "").strip().lower()
+            if raw_mode_val in {"chrome", "edge", "brave"}:
+                requested_browser_id = raw_mode_val
     except ValueError as mode_err:
         mode_err_msg = str(mode_err)
 
@@ -383,6 +411,20 @@ async def browser_agent_stream(incoming_call):
             yield f"data: {json.dumps({'type': 'error', 'text': mode_err_msg})}\n\n"
             yield f"data: {json.dumps({'type': 'done'})}\n\n"
         return StreamingResponse(_invalid_mode_stream(), media_type="text/event-stream")
+
+    if is_serverless_environment() and browser_mode == "attached":
+        browser_label = get_browser_spec(requested_browser_id)["label"]
+        serverless_msg = (
+            f"This app is running on Vercel cloud, which cannot directly attach to {browser_label} on your computer. "
+            "Run the Local Browser Connector on your laptop (python bootstrap.py) so this page opens a new tab in your browser, "
+            "or uncheck 'Use Open Browser' if Browser-Use Cloud is configured."
+        )
+
+        async def _serverless_attached_stream():
+            yield f"data: {json.dumps({'type': 'error', 'text': serverless_msg})}\n\n"
+            yield f"data: {json.dumps({'type': 'done'})}\n\n"
+        return StreamingResponse(_serverless_attached_stream(), media_type="text/event-stream")
+
     effective_background = False if browser_mode == "attached" else is_background
     use_doc_param = incoming_call.query_params.get("use_document")
     doc_id_param = (incoming_call.query_params.get("doc_id") or "").strip() or None
@@ -491,11 +533,17 @@ async def browser_agent_stream(incoming_call):
 
     async def _stream_producer():
         async_worker = None
+        active_browser_spec = get_browser_spec(requested_browser_id)
+        active_browser_label = active_browser_spec["label"]
         try:
             start_status = (
-                "Attaching to your open Microsoft Edge browser session..."
+                f"Attaching to your open {active_browser_label} browser session..."
                 if browser_mode == "attached"
-                else "Starting Edge Browser Navigation Pipeline..."
+                else (
+                    "Starting Cloud Browser Navigation Pipeline..."
+                    if browser_mode == "cloud"
+                    else f"Starting {active_browser_label} Browser Navigation Pipeline..."
+                )
             )
             yield f"data: {json.dumps({'type': 'status', 'text': start_status})}\n\n"
 
@@ -531,21 +579,39 @@ async def browser_agent_stream(incoming_call):
                     )
                 )
                 try:
+                    if isinstance(manager_handle, BrowserSessionManager):
+                        manager_handle.preferred_browser = requested_browser_id
+
                     if browser_mode == "attached":
-                        await ensure_edge_debugging_ready(
-                            on_status=_publish_status,
-                            stop_event=stop_event,
-                        )
+                        if requested_browser_id in (None, "edge"):
+                            await ensure_edge_debugging_ready(
+                                on_status=_publish_status,
+                                stop_event=stop_event,
+                            )
+                        else:
+                            await ensure_browser_debugging_ready(
+                                browser_id=requested_browser_id,
+                                on_status=_publish_status,
+                                stop_event=stop_event,
+                            )
                         browser_handle = await manager_handle.acquire_session(
                             background_operation=False,
                             browser_mode="attached",
                         )
                         if getattr(browser_handle, "kind", None) == "cdp" and not getattr(browser_handle, "_env", None):
                             _publish_status(
-                                "Connecting to Microsoft Edge — click 'Allow' if Edge shows an 'Allow remote debugging?' prompt..."
+                                f"Connecting to {active_browser_label} — click 'Allow' if {active_browser_label} shows an 'Allow remote debugging?' prompt..."
                             )
                         ui_netloc = getattr(getattr(incoming_call, "url", None), "netloc", None)
-                        await ensure_attached_working_tab(browser_handle, ui_netloc=ui_netloc)
+                        tab_params = inspect.signature(ensure_attached_working_tab).parameters
+                        if "always_new_tab" in tab_params:
+                            await ensure_attached_working_tab(
+                                browser_handle,
+                                ui_netloc=ui_netloc,
+                                always_new_tab=True,
+                            )
+                        else:
+                            await ensure_attached_working_tab(browser_handle, ui_netloc=ui_netloc)
                         if getattr(browser_handle, "kind", None) == "cdp" and callable(getattr(browser_handle, "_daemon_name", None)):
                             daemon_id = browser_handle._daemon_name()
                             if isinstance(daemon_id, str) and daemon_id:
@@ -554,6 +620,16 @@ async def browser_agent_stream(incoming_call):
                                     await asyncio.to_thread(_daemon_cdp, daemon_id, "Page.bringToFront")
                                 except Exception:
                                     pass
+                    elif browser_mode == "cloud":
+                        browser_handle = await manager_handle.acquire_session(
+                            background_operation=False,
+                            browser_mode="cloud",
+                        )
+                        if (
+                            getattr(browser_handle, "_env", None) is None
+                            and asyncio.iscoroutinefunction(getattr(browser_handle, "start", None))
+                        ):
+                            await browser_handle.start()
                     else:
                         browser_handle = await manager_handle.acquire_session(background_operation=effective_background)
                         if (
@@ -710,7 +786,7 @@ async def browser_agent_stream(incoming_call):
                     TaskHistoryDatabase.record_task(goal_directive, False)
                 except Exception:
                     pass
-                guidance = format_browser_connection_guidance(caught_fault)
+                guidance = format_browser_connection_guidance(caught_fault, target_browser=requested_browser_id)
                 if guidance:
                     yield f"data: {json.dumps({'type': 'error', 'text': guidance})}\n\n"
                 else:
@@ -738,19 +814,78 @@ async def browser_agent_stream(incoming_call):
 
 
 async def browser_status_action(incoming_call):
+    target_browser = (
+        incoming_call.query_params.get("browser")
+        or incoming_call.headers.get("x-client-browser")
+        or ""
+    ).strip() or None
+    payload = (
+        detect_open_browser_debugging(target_browser=target_browser)
+        if target_browser is not None
+        else detect_open_browser_debugging()
+    )
     return JSONResponse(
-        detect_open_browser_debugging(),
+        payload,
         headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
     )
 
 
 async def open_edge_inspect_action(incoming_call):
     try:
+        if is_serverless_environment():
+            return JSONResponse({
+                "success": False,
+                "is_serverless": True,
+                "message": "Copy edge://inspect/#remote-debugging and open it in a new tab in your Microsoft Edge browser.",
+            })
         opened = await asyncio.to_thread(open_edge_inspect_page, True)
         return JSONResponse({
             "success": bool(opened),
             "message": (
                 "Opened edge://inspect/#remote-debugging in your Microsoft Edge. "
+                "Tick 'Allow remote debugging for this browser instance' there."
+            ),
+        })
+    except Exception as caught_fault:
+        return JSONResponse({"success": False, "error": str(caught_fault)}, status_code=500)
+
+
+async def open_browser_inspect_action(incoming_call):
+    try:
+        payload_dict = {}
+        try:
+            payload_dict = await _read_json_dict(incoming_call)
+        except Exception:
+            payload_dict = {}
+        raw_browser = (
+            payload_dict.get("browser")
+            or incoming_call.query_params.get("browser")
+            or incoming_call.headers.get("x-client-browser")
+            or "edge"
+        )
+        try:
+            resolved = resolve_browser_id(str(raw_browser)) or "edge"
+        except ValueError as unsupported_err:
+            return JSONResponse({"success": False, "error": str(unsupported_err)}, status_code=400)
+
+        spec = get_browser_spec(resolved)
+        if is_serverless_environment():
+            return JSONResponse({
+                "success": False,
+                "is_serverless": True,
+                "browser": spec["label"],
+                "inspect_url": spec["inspect_url"],
+                "message": f"Copy {spec['inspect_url']} and open it in a new tab in your {spec['label']} browser.",
+            })
+
+        opened = await asyncio.to_thread(open_browser_inspect_page, resolved, True)
+        return JSONResponse({
+            "success": bool(opened),
+            "browser": spec["label"],
+            "browser_id": resolved,
+            "inspect_url": spec["inspect_url"],
+            "message": (
+                f"Opened {spec['inspect_url']} in {spec['label']}. "
                 "Tick 'Allow remote debugging for this browser instance' there."
             ),
         })
@@ -770,12 +905,56 @@ async def system_readiness_check(incoming_call):
     active_chain = [name for name in ("gemini", "groq", "openrouter") if providers.get(name)]
     return JSONResponse({
         "status": "online",
+        "environment": "vercel" if is_serverless_environment() else "local",
+        "supabase_configured": SupabaseStore.is_configured(),
+        "cloud_browser_available": bool(ConfigRegistry.lookup_secret("BROWSER_USE_API_KEY")),
+        "supported_browsers": ["chrome", "edge", "brave"],
         "providers": providers,
         "active_chain": active_chain,
     })
 
 
-def build_server_app() -> Starlette:
+class LocalBridgeCorsMiddleware:
+    """Pure-ASGI CORS + Private Network Access middleware without buffering SSE streams."""
+
+    _CORS_HEADERS = [
+        (b"access-control-allow-origin", b"*"),
+        (b"access-control-allow-methods", b"GET, POST, DELETE, OPTIONS"),
+        (b"access-control-allow-headers", b"Content-Type, Authorization, X-Client-Browser, Cache-Control"),
+        (b"access-control-allow-private-network", b"true"),
+    ]
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        if scope.get("method", "").upper() == "OPTIONS":
+            await send({
+                "type": "http.response.start",
+                "status": 204,
+                "headers": [*self._CORS_HEADERS, (b"content-length", b"0")],
+            })
+            await send({"type": "http.response.body", "body": b""})
+            return
+
+        async def _send_with_cors(message):
+            if message.get("type") == "http.response.start":
+                existing = list(message.get("headers") or [])
+                existing_keys = {k.lower() for k, _ in existing}
+                for hk, hv in self._CORS_HEADERS:
+                    if hk not in existing_keys:
+                        existing.append((hk, hv))
+                message = {**message, "headers": existing}
+            await send(message)
+
+        await self.app(scope, receive, _send_with_cors)
+
+
+def build_server_app():
     static_assets_path = ConfigRegistry.ui_directory
     configured_routes = [
         Route("/", render_main_interface, methods=["GET"]),
@@ -799,9 +978,10 @@ def build_server_app() -> Starlette:
         Route("/api/health", system_readiness_check, methods=["GET"]),
         Route("/api/browser-status", browser_status_action, methods=["GET"]),
         Route("/api/open-edge-inspect", open_edge_inspect_action, methods=["POST"]),
+        Route("/api/open-browser-inspect", open_browser_inspect_action, methods=["POST"]),
         Mount("/static", StaticFiles(directory=str(static_assets_path)), name="static"),
     ]
-    return Starlette(routes=configured_routes)
+    return LocalBridgeCorsMiddleware(Starlette(routes=configured_routes))
 
 
 def start_web_server(
