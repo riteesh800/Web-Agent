@@ -32,7 +32,7 @@ A full-stack web application combining **autonomous browser automation** (for **
 
 ---
 
-## 🏗️ Low-Level System Design
+## 🏗️ System Design
 
 ```mermaid
 flowchart TB
