@@ -32,40 +32,67 @@ A full-stack web application combining **autonomous browser automation** (for **
 
 ---
 
-## 📁 Project Structure
+## 🏗️ Low-Level System Design
 
-```text
-├── bootstrap.py                     # Local entry point (starts server at 127.0.0.1:5000)
-├── requirements.txt                 # Python dependencies
-├── vercel.json                      # Vercel serverless routing & function config
-├── .env.example                     # Sample environment variables
-├── api/
-│   └── index.py                     # Vercel ASGI entrypoint
-├── agent_core/
-│   ├── navigation_driver.py         # Browser detection, CDP attachment, coordinators & directives
-│   ├── provider_failover.py         # Multi-LLM failover, handoff history & chatbot routing
-│   ├── document_context.py          # .txt/.md document store & missing-info pause coordinator
-│   ├── stream_collector.py          # SSE log queue handler
-│   └── repl_helpers/
-│       └── agent_helpers.py         # smart_click, dom_overview, inspect_visual_grid, popup helpers
-├── backend/
-│   └── gateway.py                   # Starlette routes (/api/run, /api/chat, /api/document, /api/keys, etc.)
-├── core_config/
-│   ├── environment_loader.py        # .env & secret management
-│   ├── history_db.py                # SQLite + Supabase task/handoff persistence
-│   └── supabase_store.py            # Supabase PostgREST client
-├── frontend/
-│   ├── index.html                   # Main split workspace UI
-│   ├── styles/theme.css             # Dark theme styles
-│   ├── scripts/orchestrator_ui.js   # UI state, SSE client, browser detection & chat logic
-│   └── media/brand_mark.png         # App logo
-├── deployment/
-│   ├── supabase_schema.sql          # Supabase tables (task_history, handoff_history, attached_documents)
-│   ├── Dockerfile
-│   ├── docker-compose.yml
-│   └── launch_orchestrator.bat      # Windows one-click launcher
-└── qa_suite/                        # Verification & regression tests
+```mermaid
+flowchart TB
+    subgraph UI["Frontend (frontend/index.html + orchestrator_ui.js)"]
+        BrowserUI["Browser Agent UI & SSE Terminal"]
+        DocUI["Document Context Sidebar (.txt / .md)"]
+        ChatUI["AI Chatbot & API Key Modal"]
+    end
+
+    subgraph Gateway["API Gateway (backend/gateway.py & api/index.py)"]
+        CORS["LocalBridgeCorsMiddleware (CORS + Private Network Access)"]
+        Routes["Starlette Routes: /api/run (SSE), /api/stop, /api/chat, /api/document, /api/keys, /api/history, /api/browser-status"]
+    end
+
+    subgraph AgentCore["Agent Core (agent_core/)"]
+        TaskCoord["TaskExecutionCoordinator (Run/Stop Control)"]
+        SessionMgr["BrowserSessionManager (navigation_driver.py)\nCDP Attached Tab | Isolated Chromium | Cloud"]
+        Repl["REPL Helpers (agent_helpers.py)\nsmart_click, dom_overview, inspect_visual_grid"]
+        PauseCoord["Pause Coordinators\nHumanVerificationCoordinator & MissingInfoCoordinator"]
+        DocStore["AttachedDocumentStore (document_context.py)"]
+        Failover["ResilientModelBridge (provider_failover.py)\nGemini -> Groq -> OpenRouter + ExecutionHandoffHistory"]
+        LogStream["ConsoleLogCollector (stream_collector.py) -> SSE Queue"]
+    end
+
+    subgraph Storage["Config & Persistence (core_config/)"]
+        Env["ConfigRegistry & VaultManager (.env / Env Vars)"]
+        DB["TaskHistoryDatabase (history_db.py)"]
+        Supa["SupabaseStore (PostgREST: task_history, handoff_history, attached_documents)"]
+        SQLite["Local SQLite (task_history.db)"]
+    end
+
+    BrowserUI -->|"SSE /api/run & REST"| CORS
+    DocUI -->|"POST/DELETE /api/document"| CORS
+    ChatUI -->|"POST /api/chat & /api/keys"| CORS
+    CORS --> Routes
+
+    Routes --> TaskCoord
+    Routes --> DocStore
+    Routes --> Failover
+    Routes --> DB
+
+    TaskCoord --> SessionMgr
+    SessionMgr --> Repl
+    SessionMgr --> PauseCoord
+    DocStore -.->|"Live Context Hook"| Failover
+    Failover --> LogStream
+    PauseCoord -.->|"Pause / Resume Events"| LogStream
+    LogStream -.->|"SSE Stream"| BrowserUI
+
+    Failover --> Env
+    Failover -->|"Save Handoff"| DB
+    DocStore -->|"Sync Doc State"| Supa
+    DB -->|"Configured"| Supa
+    DB -->|"Offline Fallback"| SQLite
 ```
+
+### How It Works
+- **Request & Streaming Layer**: The frontend connects to Starlette (`backend/gateway.py`, wrapped by `api/index.py` on Vercel) through `LocalBridgeCorsMiddleware`, enabling a cloud-hosted UI to talk to a local `python bootstrap.py` runner over CORS + Private Network Access. Tasks stream real-time logs, model switches, and pause alerts over SSE (`/api/run`).
+- **Browser & Pause Coordination**: `BrowserSessionManager` attaches to your active Chrome/Edge/Brave tab via CDP (or launches isolated/cloud Chromium) and injects `agent_helpers.py` for resilient clicking and visual grid inspection. `HumanVerificationCoordinator` and `MissingInfoCoordinator` pause execution on CAPTCHAs or missing document fields until you click **Done** or **Continue** in the UI.
+- **Failover & Persistence**: `ResilientModelBridge` routes calls across Gemini, Groq, and OpenRouter (plus OpenAI/Anthropic), trimming context or stripping screenshots when needed and saving step snapshots in `ExecutionHandoffHistory` so a fallback model continues seamlessly. `TaskHistoryDatabase` and `AttachedDocumentStore` persist state to Supabase via `SupabaseStore` or fall back to local SQLite (`task_history.db`).
 
 ---
 
