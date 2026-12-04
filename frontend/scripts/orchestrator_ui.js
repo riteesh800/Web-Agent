@@ -192,14 +192,12 @@ function applyClientBrowserUi() {
         if (identityText) identityText.textContent = `Unsupported: ${browser.name}`;
         if (unsupportedBanner) unsupportedBanner.style.display = 'flex';
         if (unsupportedTitle) {
-            unsupportedTitle.textContent = browser.isMobile
-                ? `Mobile browser (${browser.name}) is not supported`
-                : `We currently do not allow ${browser.name}`;
+            unsupportedTitle.textContent = `${browser.name} not supported`;
         }
         if (unsupportedMessage) {
             unsupportedMessage.innerHTML = browser.isMobile
-                ? `We currently cannot run browser automation on mobile devices (<strong>${escapeHtml(browser.name)}</strong>). Please open this link on a laptop or desktop using <strong>Google Chrome</strong>, <strong>Microsoft Edge</strong>, or <strong>Brave</strong>.`
-                : `We currently do not allow <strong>${escapeHtml(browser.name)}</strong> for browser automation. Please switch to <strong>Google Chrome</strong>, <strong>Microsoft Edge</strong>, or <strong>Brave</strong>.`;
+                ? `Mobile (${escapeHtml(browser.name)}) not supported. Use <strong>Chrome</strong>, <strong>Edge</strong>, or <strong>Brave</strong> on desktop.`
+                : `<strong>${escapeHtml(browser.name)}</strong> is not supported. Use <strong>Chrome</strong>, <strong>Edge</strong>, or <strong>Brave</strong>.`;
         }
         if (openBrowserCheckbox) {
             openBrowserCheckbox.checked = false;
@@ -226,29 +224,29 @@ function applyClientBrowserUi() {
     if (identityDot) identityDot.className = 'status-dot dot-sky';
     if (identityText) identityText.textContent = browser.name;
     if (composerHint) {
-        composerHint.textContent = `Describe your task — a new tab will open in ${browser.name} to run it`;
+        composerHint.textContent = '';
     }
     if (openBrowserLabel) {
-        openBrowserLabel.textContent = `Use Open ${browser.name} (Logged-In Sites)`;
+        openBrowserLabel.textContent = `Use Open ${browser.name}`;
     }
     if (noticeTitleText) {
-        noticeTitleText.textContent = `${browser.name} Permission Setup (Step-by-Step)`;
+        noticeTitleText.textContent = `${browser.name} Setup`;
     }
     if (copyBtn && !copyBtn.textContent.startsWith('Copied!')) {
-        copyBtn.textContent = `Copy ${browser.inspectUrl}`;
+        copyBtn.textContent = 'Copy Link';
     }
     if (inspectCode) {
         inspectCode.textContent = browser.inspectUrl;
     }
     if (warningLead) {
-        warningLead.innerHTML = `To let this AI agent open a new tab and work inside your <strong>${escapeHtml(browser.name)}</strong> browser, please give this one-time permission:`;
+        warningLead.innerHTML = '';
     }
     if (stepsList) {
         stepsList.innerHTML = `
-            <li>Click <strong>Copy Setup Link</strong> above to copy <code>${escapeHtml(browser.inspectUrl)}</code> (or click <strong>Open Setup Page</strong> if shown).</li>
-            <li>Open a new tab (<code>Ctrl+T</code> on Windows or <code>Cmd+T</code> on Mac), paste it in the address bar, and press <strong>Enter</strong>.</li>
-            <li>Tick the checkbox <strong>&ldquo;Allow remote debugging for this browser instance&rdquo;</strong>.</li>
-            <li>Come back here, type your task above, and press <strong>Enter</strong> &mdash; a new tab will open in ${escapeHtml(browser.name)}. Click <strong>Allow</strong> if ${escapeHtml(browser.name)} asks!</li>
+            <li>Copy <code>${escapeHtml(browser.inspectUrl)}</code></li>
+            <li>Open new tab, paste &amp; press <strong>Enter</strong></li>
+            <li>Enable <strong>Allow remote debugging</strong></li>
+            <li>Run task &amp; click <strong>Allow</strong></li>
         `;
     }
 }
@@ -423,12 +421,12 @@ function syncStandbyModelIndicator() {
     const chainPill = document.getElementById('engineChainPill');
     if (chainPill) {
         if (configured.length > 0) {
-            chainPill.innerHTML = `${SVG_ICONS.bolt}<span>Tri-Engine (${escapeHtml(configured.join(' ➔ '))})</span>`;
+            chainPill.innerHTML = `${SVG_ICONS.bolt}<span>${escapeHtml(configured.join(' · '))}</span>`;
         } else if (hasConfiguredProvider('openai') || hasConfiguredProvider('anthropic')) {
             const single = hasConfiguredProvider('openai') ? 'OpenAI' : 'Anthropic';
-            chainPill.innerHTML = `${SVG_ICONS.bolt}<span>Single-Engine (${escapeHtml(single)})</span>`;
+            chainPill.innerHTML = `${SVG_ICONS.bolt}<span>${escapeHtml(single)}</span>`;
         } else {
-            chainPill.innerHTML = `${SVG_ICONS.bolt}<span>Tri-Engine (No Engine Configured)</span>`;
+            chainPill.innerHTML = `${SVG_ICONS.bolt}<span>No Engine</span>`;
         }
     }
 
@@ -772,7 +770,7 @@ async function refreshOpenBrowserStatus() {
         if (copyBtn) copyBtn.style.display = 'inline-flex';
         if (instructions) instructions.style.display = 'block';
         badge.className = 'open-browser-status-badge status-warn';
-        badge.textContent = `Needs Local Connector for ${browserLabel}`;
+        badge.textContent = `Local Connector Needed (${browserLabel})`;
         return;
     }
 
@@ -812,10 +810,10 @@ function renderBrowserStatusResult(status, browserLabel, inspectUrl, badge, copy
         if (instructions) instructions.style.display = 'none';
     } else {
         badge.className = 'open-browser-status-badge status-warn';
-        badge.textContent = `Needs permission in ${browserLabel}`;
+        badge.textContent = `Needs Permission (${browserLabel})`;
         if (copyBtn) {
             copyBtn.style.display = 'inline-flex';
-            copyBtn.textContent = `Copy ${inspectUrl}`;
+            copyBtn.textContent = 'Copy Link';
         }
         if (openInspectBtn) openInspectBtn.style.display = allowOpenButton ? 'inline-flex' : 'none';
         if (instructions) instructions.style.display = 'block';
@@ -905,16 +903,16 @@ async function copyEdgeInspectUrl() {
     const copied = await copyTextToClipboard(inspectUrl);
 
     if (copyBtn) {
-        copyBtn.textContent = copied ? `Copied! Paste in a new ${browserLabel} tab` : inspectUrl;
+        copyBtn.textContent = copied ? 'Copied!' : inspectUrl;
         setTimeout(() => {
-            copyBtn.textContent = `Copy ${inspectUrl}`;
+            copyBtn.textContent = 'Copy Link';
         }, 3500);
     }
     if (badge) {
         badge.className = 'open-browser-status-badge status-warn';
         badge.textContent = copied
-            ? `Copied! Press Ctrl+T in ${browserLabel}, paste, press Enter & tick Allow`
-            : `Open Ctrl+T in ${browserLabel} and type ${inspectUrl}`;
+            ? `Copied! Paste in new ${browserLabel} tab`
+            : `Open ${inspectUrl} in ${browserLabel}`;
     }
 }
 
@@ -1004,15 +1002,13 @@ function renderAttachedDocumentPanel() {
         }
     }
     if (hintEl) {
-        if (isOn && hasDoc) {
-            hintEl.className = 'doc-mode-hint hint-active';
-            hintEl.textContent = 'Toggle is ON — agent will read this file to fill website details and warn you if anything is missing.';
-        } else if (isOn && !hasDoc) {
+        if (isOn && !hasDoc) {
+            hintEl.style.display = 'block';
             hintEl.className = 'doc-mode-hint hint-warn';
-            hintEl.textContent = 'Toggle is ON, but no .txt or .md file is attached yet.';
+            hintEl.textContent = 'No .txt or .md attached.';
         } else {
-            hintEl.className = 'doc-mode-hint';
-            hintEl.textContent = 'Toggle is OFF — agent will not read any document and will fill based on your message.';
+            hintEl.style.display = 'none';
+            hintEl.textContent = '';
         }
     }
 }
@@ -1349,12 +1345,12 @@ function triggerBrowserWorkflow() {
                         card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
                     }
                     if (promptDesc) {
-                        const challengeReason = receivedPacket.reason || 'CAPTCHA / bot-detection challenge detected on page.';
-                        promptDesc.innerHTML = `<strong>${escapeHtml(challengeReason)}</strong><br>Please switch to your open <strong>${escapeHtml(activeBrowserName)}</strong> browser window, complete the verification, and click <strong>Done</strong> below to continue.`;
+                        const challengeReason = receivedPacket.reason || 'CAPTCHA detected.';
+                        promptDesc.innerHTML = `<strong>${escapeHtml(challengeReason)}</strong> Complete in <strong>${escapeHtml(activeBrowserName)}</strong>, then click <strong>Done</strong>.`;
                     }
                     if (confirmBtn) {
                         confirmBtn.disabled = false;
-                        confirmBtn.innerHTML = `${SVG_ICONS.check}<span>Done (Continue Task)</span>`;
+                        confirmBtn.innerHTML = `${SVG_ICONS.check}<span>Done</span>`;
                     }
                     appendLogItem(`[Verification Required] ${receivedPacket.reason || `Human verification required in ${activeBrowserName}.`}`, 'entry-warn');
                 } else if (receivedPacket.type === 'verification_completed') {
@@ -1382,7 +1378,7 @@ function triggerBrowserWorkflow() {
                     }
                     if (promptDesc) {
                         const extra = detailsText ? `<br><span>${escapeHtml(detailsText)}</span>` : '';
-                        promptDesc.innerHTML = `I don't know this information. Please enter it there in <strong>${escapeHtml(activeBrowserName)}</strong> and press <strong>Continue</strong> — I will continue my work.${extra}`;
+                        promptDesc.innerHTML = `I don't know this information. Fill in <strong>${escapeHtml(activeBrowserName)}</strong> and click <strong>Continue</strong>.${extra}`;
                     }
                     if (continueBtn) {
                         continueBtn.disabled = false;
@@ -1595,7 +1591,7 @@ async function confirmVerificationDone() {
         appendLogItem(`Failed to notify agent: ${networkFault.message}`, 'entry-err');
         if (confirmBtn) {
             confirmBtn.disabled = false;
-            confirmBtn.innerHTML = `${SVG_ICONS.check}<span>Done (Continue Task)</span>`;
+            confirmBtn.innerHTML = `${SVG_ICONS.check}<span>Done</span>`;
         }
     }
 }
@@ -1676,7 +1672,7 @@ function clearContextMemory() {
     const banner = document.getElementById('researchMemoryBanner');
     const chatInput = document.getElementById('chatQueryInputBox');
     if (banner) banner.style.display = 'none';
-    if (chatInput) chatInput.placeholder = 'Ask AI anything... (Enter to send, Shift+Enter for newline)';
+    if (chatInput) chatInput.placeholder = 'Ask AI...';
 }
 
 function resetDialogueHistory() {
@@ -1687,7 +1683,7 @@ function resetDialogueHistory() {
         <div class="message-row row-ai">
             <div class="avatar avatar-ai" aria-hidden="true">${SVG_ICONS.aiAvatar}</div>
             <div class="bubble bubble-ai markdown-surface">
-                <strong>Chat cleared.</strong> How can I assist you next?
+                Chat cleared.
             </div>
         </div>
     `;
