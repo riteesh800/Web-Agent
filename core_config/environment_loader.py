@@ -1,6 +1,8 @@
 import math
 import os
 import re
+import sys
+import tempfile
 from pathlib import Path
 from typing import Optional, Tuple
 from dotenv import load_dotenv
@@ -9,6 +11,50 @@ from dotenv import load_dotenv
 def is_serverless_environment() -> bool:
     """Return True when running inside Vercel / AWS Lambda serverless read-only environments."""
     return bool(os.getenv("VERCEL") or os.getenv("AWS_LAMBDA_FUNCTION_NAME"))
+
+
+def _ensure_private_dir(target: Path) -> Path:
+    target.mkdir(parents=True, exist_ok=True)
+    if sys.platform != "win32":
+        try:
+            os.chmod(target, 0o700)
+        except OSError:
+            pass
+    return target
+
+
+def _is_writable_dir(target: Path) -> bool:
+    try:
+        if not target.exists():
+            return os.access(target.parent, os.W_OK)
+        return target.is_dir() and os.access(target, os.W_OK)
+    except OSError:
+        return False
+
+
+def configure_serverless_runtime_dirs() -> Optional[Path]:
+    """Ensure browser-use / browser-harness use a private writable /tmp directory on serverless read-only hosts."""
+    if not is_serverless_environment() and _is_writable_dir(Path.home()):
+        return None
+
+    uid_suffix = f"-{os.getuid()}" if hasattr(os, "getuid") else ""
+    runtime_root = _ensure_private_dir(Path(tempfile.gettempdir()) / f"web-agent-runtime{uid_suffix}")
+    bh_home = _ensure_private_dir(runtime_root / "browser-harness")
+    xdg_config = _ensure_private_dir(runtime_root / "config")
+    xdg_cache = _ensure_private_dir(runtime_root / "cache")
+    bu_config = _ensure_private_dir(runtime_root / "browser-use")
+
+    os.environ["HOME"] = str(runtime_root)
+    os.environ["BH_HOME"] = str(bh_home)
+    os.environ["BROWSER_HARNESS_HOME"] = str(bh_home)
+    os.environ["XDG_CONFIG_HOME"] = str(xdg_config)
+    os.environ["XDG_CACHE_HOME"] = str(xdg_cache)
+    os.environ["BROWSER_USE_CONFIG_DIR"] = str(bu_config)
+    return bh_home
+
+
+if is_serverless_environment():
+    configure_serverless_runtime_dirs()
 
 
 class ConfigRegistry:

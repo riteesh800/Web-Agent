@@ -45,9 +45,12 @@ class SupabaseStore:
         base_url, api_key = creds
         headers = {
             "apikey": api_key,
-            "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
         }
+        # Only legacy JWT keys (eyJ...) belong in Authorization Bearer;
+        # new Supabase keys (sb_secret_... / sb_publishable_...) authenticate via apikey alone.
+        if not api_key.startswith("sb_") and api_key.count(".") == 2:
+            headers["Authorization"] = f"Bearer {api_key}"
         if prefer:
             headers["Prefer"] = prefer
 

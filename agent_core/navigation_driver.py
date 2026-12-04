@@ -11,6 +11,10 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Tuple
 from urllib.parse import urlparse
 
+from core_config.environment_loader import configure_serverless_runtime_dirs, is_serverless_environment
+
+configure_serverless_runtime_dirs()
+
 from browser_use import Agent, Browser, Controller
 from browser_use.agent.loop import last_text
 
@@ -24,6 +28,19 @@ REPL_HELPERS_DIR = Path(__file__).resolve().parent / "repl_helpers"
 
 def configure_repl_helpers_env() -> Path:
     """Ensure browser-harness loads our resilient REPL helpers (smart_click, dom_overview, inspect_visual_grid)."""
+    if is_serverless_environment():
+        bh_home = configure_serverless_runtime_dirs()
+        if bh_home is not None:
+            writable_ws = bh_home / "agent-workspace"
+            writable_ws.mkdir(parents=True, exist_ok=True)
+            src_helpers = REPL_HELPERS_DIR / "agent_helpers.py"
+            if src_helpers.is_file():
+                try:
+                    shutil.copy2(src_helpers, writable_ws / "agent_helpers.py")
+                except OSError:
+                    pass
+            os.environ["BH_AGENT_WORKSPACE"] = str(writable_ws)
+            return writable_ws
     if REPL_HELPERS_DIR.is_dir():
         os.environ.setdefault("BH_AGENT_WORKSPACE", str(REPL_HELPERS_DIR))
     return REPL_HELPERS_DIR
@@ -1222,6 +1239,7 @@ class BrowserSessionManager:
         target_browser: Optional[str] = None,
     ) -> Browser:
         configure_repl_helpers_env()
+        configure_serverless_runtime_dirs()
         requested_hint = target_browser if target_browser is not None else self.preferred_browser
         resolved_browser = resolve_browser_id(requested_hint)
         if resolved_browser is None and browser_mode:

@@ -26,7 +26,7 @@ from agent_core.navigation_driver import (
     resolve_browser_id,
 )
 from backend.gateway import build_server_app
-from core_config.environment_loader import VaultManager
+from core_config.environment_loader import VaultManager, configure_serverless_runtime_dirs
 from core_config.history_db import TaskHistoryDatabase
 from core_config.supabase_store import SupabaseStore
 
@@ -298,6 +298,56 @@ class TestMultiBrowserAndDeployment(unittest.TestCase):
             self.assertTrue(status["has_document"])
             self.assertEqual(status["filename"], "profile.txt")
             self.assertTrue(status["use_document"])
+
+    def test_serverless_runtime_dirs_and_supabase_key_headers(self):
+        with patch.dict(os.environ, {"VERCEL": "1"}, clear=False):
+            bh_home = configure_serverless_runtime_dirs()
+            self.assertIsNotNone(bh_home)
+            self.assertTrue(bh_home.exists())
+            self.assertEqual(os.environ.get("BH_HOME"), str(bh_home))
+
+            from browser_harness import paths as bh_paths
+            self.assertEqual(bh_paths.home_dir(), bh_home.resolve())
+            self.assertTrue(bh_paths.config_dir().exists())
+            self.assertTrue(bh_paths.runtime_dir().exists())
+            self.assertTrue(bh_paths.tmp_dir().exists())
+
+        sent_headers = []
+
+        class HeaderCaptureResponse:
+            content = b"[]"
+            def raise_for_status(self):
+                return None
+            def json(self):
+                return []
+
+        class HeaderCaptureClient:
+            def __init__(self, *args, **kwargs):
+                pass
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+            def request(self, method, url, params=None, json=None, headers=None):
+                sent_headers.append(dict(headers or {}))
+                return HeaderCaptureResponse()
+
+        with (
+            patch.dict(os.environ, {"SUPABASE_URL": "https://demo.supabase.co", "SUPABASE_SERVICE_ROLE_KEY": "sb_secret_abc123"}),
+            patch("core_config.supabase_store.httpx.Client", HeaderCaptureClient),
+        ):
+            SupabaseStore.get_recent_tasks(limit=5)
+
+        with (
+            patch.dict(os.environ, {"SUPABASE_URL": "https://demo.supabase.co", "SUPABASE_SERVICE_ROLE_KEY": "eyJhbGciOiJIUzI1NiJ9.payload.sig"}),
+            patch("core_config.supabase_store.httpx.Client", HeaderCaptureClient),
+        ):
+            SupabaseStore.get_recent_tasks(limit=5)
+
+        self.assertEqual(sent_headers[0].get("apikey"), "sb_secret_abc123")
+        self.assertNotIn("Authorization", sent_headers[0])
+        self.assertEqual(sent_headers[1].get("apikey"), "eyJhbGciOiJIUzI1NiJ9.payload.sig")
+        self.assertEqual(sent_headers[1].get("Authorization"), "Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig")
 
     def test_frontend_browser_detection_wizard_and_enter_to_run(self):
         node_bin = shutil.which("node")

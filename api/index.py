@@ -8,6 +8,10 @@ if str(_project_root) not in sys.path:
 
 os.environ.setdefault("VERCEL", "1")
 
+from core_config.environment_loader import configure_serverless_runtime_dirs
+
+configure_serverless_runtime_dirs()
+
 from backend.gateway import build_server_app
 
 app = build_server_app()
