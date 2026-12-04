@@ -5,6 +5,9 @@ let activeLiveStreamConnection = null;
 let isTaskRunning = false;
 let isStoppingTask = false;
 let activeExecutionBaseUrl = '';
+let localBridgeUrl = 'http://127.0.0.1:5000';
+let localBridgeConnected = false;
+let useCloudBrowserSelected = false;
 let activeRunToken = '';
 let activeLiveBrowserTab = null;
 let activeLiveViewUrl = '';
@@ -143,8 +146,41 @@ function isRemoteHosted() {
     return host !== '127.0.0.1' && host !== 'localhost' && host !== '::1' && host !== '[::1]';
 }
 
+function loadSavedBridgeUrl() {
+    try {
+        if (typeof localStorage !== 'undefined' && localStorage.getItem) {
+            const saved = localStorage.getItem('web_agent_bridge_url');
+            if (saved && /^https?:\/\//i.test(saved.trim())) {
+                localBridgeUrl = saved.trim().replace(/\/+$/, '');
+            }
+        }
+    } catch (err) {
+        // Ignore storage restrictions
+    }
+    const bridgeInput = typeof document !== 'undefined' && document.getElementById
+        ? document.getElementById('localBridgeUrlInput')
+        : null;
+    if (bridgeInput && bridgeInput.value !== localBridgeUrl) {
+        bridgeInput.value = localBridgeUrl;
+    }
+}
+
+async function fetchWithTimeout(url, options = {}, timeoutMs = 1500) {
+    if (typeof AbortController === 'undefined') {
+        return fetch(url, options);
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+        return await fetch(url, { ...options, signal: controller.signal });
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
 function getBrowserApiBaseUrl() {
-    return '';
+    if (!isRemoteHosted()) return '';
+    return localBridgeConnected ? localBridgeUrl : '';
 }
 
 function safeStorageGet(key) {
@@ -330,7 +366,7 @@ async function requestCloudBrowserPermissions() {
 }
 
 function maybeShowFirstTimeCloudPermissions() {
-    if (cloudPermissionsPromptShown || !isRemoteHosted()) return;
+    if (cloudPermissionsPromptShown || !isRemoteHosted() || !useCloudBrowserSelected || localBridgeConnected) return;
     const browser = detectedClientBrowser || detectClientBrowserSync();
     if (!browser || browser.isTestSandbox || !browser.supported) return;
     if (safeStorageGet('web_agent_cloud_perms_v1') === '1') return;
@@ -513,28 +549,31 @@ function applyClientBrowserUi() {
     }
 
     const remoteHosted = isRemoteHosted();
+    const useCloudUi = remoteHosted && useCloudBrowserSelected && !localBridgeConnected;
     const cloudNote = document.getElementById('cloudReadyNote');
     const permsBtn = document.getElementById('btnOpenCloudPerms');
+    const cloudFallbackBtn = document.getElementById('btnUseCloudFallback');
     const recheckBtn = document.getElementById('btnRecheckBrowserStatus');
     const instructions = document.getElementById('openBrowserInstructions');
 
-    if (navBadge) navBadge.textContent = remoteHosted ? `${browser.shortName} · Cloud` : browser.shortName;
+    if (navBadge) navBadge.textContent = useCloudUi ? `${browser.shortName} · Cloud` : browser.shortName;
     if (identityPill) identityPill.className = 'pill pill-edge';
     if (identityDot) identityDot.className = 'status-dot dot-sky';
-    if (identityText) identityText.textContent = remoteHosted ? `${browser.name} (Cloud)` : browser.name;
+    if (identityText) identityText.textContent = useCloudUi ? `${browser.name} (Cloud)` : browser.name;
     if (composerHint) {
         composerHint.textContent = '';
     }
     if (openBrowserLabel) {
-        openBrowserLabel.textContent = remoteHosted ? 'Open Live Browser Tab' : `Use Open ${browser.name}`;
+        openBrowserLabel.textContent = useCloudUi ? 'Cloud Browser Tab' : `Use Open ${browser.name}`;
     }
     if (noticeTitleText) {
-        noticeTitleText.textContent = remoteHosted ? `Cloud Browser · ${browser.name}` : `${browser.name} Setup`;
+        noticeTitleText.textContent = useCloudUi ? `Cloud Browser · ${browser.name}` : `${browser.name} Setup`;
     }
     if (cloudNote) cloudNote.style.display = remoteHosted ? 'block' : 'none';
-    if (permsBtn) permsBtn.style.display = remoteHosted ? 'inline-flex' : 'none';
-    if (recheckBtn) recheckBtn.style.display = remoteHosted ? 'none' : 'inline-flex';
-    if (instructions && remoteHosted) instructions.style.display = 'none';
+    if (permsBtn) permsBtn.style.display = useCloudUi ? 'inline-flex' : 'none';
+    if (cloudFallbackBtn) cloudFallbackBtn.style.display = (remoteHosted && !localBridgeConnected && !useCloudUi && cloudBrowserAvailable) ? 'inline-flex' : 'none';
+    if (recheckBtn) recheckBtn.style.display = useCloudUi ? 'none' : 'inline-flex';
+    if (instructions && remoteHosted && !localBridgeConnected) instructions.style.display = 'none';
 
     if (copyBtn && !copyBtn.textContent.startsWith('Copied!')) {
         copyBtn.textContent = 'Copy Link';
@@ -985,6 +1024,11 @@ function onOpenBrowserModeChanged() {
     const noticeBox = document.getElementById('openBrowserSetupNotice');
     const useOpen = Boolean(openBrowserCheckbox && openBrowserCheckbox.checked);
 
+    if (useOpen && useCloudBrowserSelected) {
+        useCloudBrowserSelected = false;
+        applyClientBrowserUi();
+    }
+
     if (backgroundCheckbox) {
         if (useOpen) {
             backgroundCheckbox.dataset.prevChecked = backgroundCheckbox.checked ? '1' : '0';
@@ -1015,6 +1059,8 @@ async function refreshOpenBrowserStatus() {
     const instructions = document.getElementById('openBrowserInstructions');
     const cloudNote = document.getElementById('cloudReadyNote');
     const permsBtn = document.getElementById('btnOpenCloudPerms');
+    const cloudFallbackBtn = document.getElementById('btnUseCloudFallback');
+    const recheckBtn = document.getElementById('btnRecheckBrowserStatus');
     const liveTabBtn = document.getElementById('btnOpenLiveTab');
     if (!badge) return;
 
@@ -1024,9 +1070,30 @@ async function refreshOpenBrowserStatus() {
     const querySuffix = browser.id ? `?browser=${encodeURIComponent(browser.id)}` : '';
 
     badge.className = 'open-browser-status-badge status-pending';
-    badge.textContent = isRemoteHosted() ? 'Checking Cloud Browser...' : `Checking ${browserLabel}...`;
+    badge.textContent = `Checking ${browserLabel}...`;
 
     if (isRemoteHosted()) {
+        loadSavedBridgeUrl();
+        if (!useCloudBrowserSelected) {
+            try {
+                const bridgeRes = await fetchWithTimeout(`${localBridgeUrl}/api/browser-status${querySuffix}`, {}, 1500);
+                if (bridgeRes.ok) {
+                    localBridgeConnected = true;
+                    const status = await bridgeRes.json();
+                    if (cloudNote) cloudNote.style.display = 'none';
+                    if (permsBtn) permsBtn.style.display = 'none';
+                    if (cloudFallbackBtn) cloudFallbackBtn.style.display = 'none';
+                    if (liveTabBtn) liveTabBtn.style.display = 'none';
+                    if (recheckBtn) recheckBtn.style.display = 'inline-flex';
+                    applyClientBrowserUi();
+                    renderBrowserStatusResult(status, browserLabel, inspectUrl, badge, copyBtn, openInspectBtn, instructions, true);
+                    return;
+                }
+            } catch (bridgeErr) {
+                localBridgeConnected = false;
+            }
+        }
+
         try {
             const serverRes = await fetch(`/api/browser-status${querySuffix}`);
             if (serverRes.ok) {
@@ -1037,25 +1104,41 @@ async function refreshOpenBrowserStatus() {
             cloudBrowserAvailable = false;
         }
 
+        if (useCloudBrowserSelected) {
+            if (copyBtn) copyBtn.style.display = 'none';
+            if (openInspectBtn) openInspectBtn.style.display = 'none';
+            if (instructions) instructions.style.display = 'none';
+            if (cloudNote) {
+                cloudNote.textContent = 'Runs in remote Cloud Browser mode.';
+                cloudNote.style.display = 'block';
+            }
+            if (permsBtn) permsBtn.style.display = 'inline-flex';
+            if (cloudFallbackBtn) cloudFallbackBtn.style.display = 'none';
+            if (liveTabBtn) liveTabBtn.style.display = activeLiveViewUrl ? 'inline-flex' : 'none';
+            badge.className = cloudBrowserAvailable ? 'open-browser-status-badge status-ready' : 'open-browser-status-badge status-warn';
+            badge.textContent = cloudBrowserAvailable ? 'Cloud Ready · Live New Tab' : 'Cloud Browser Key Required on Server';
+            return;
+        }
+
         if (copyBtn) copyBtn.style.display = 'none';
         if (openInspectBtn) openInspectBtn.style.display = 'none';
         if (instructions) instructions.style.display = 'none';
-        if (cloudNote) cloudNote.style.display = 'block';
-        if (permsBtn) permsBtn.style.display = 'inline-flex';
-        if (liveTabBtn) liveTabBtn.style.display = activeLiveViewUrl ? 'inline-flex' : 'none';
-
-        if (cloudBrowserAvailable) {
-            badge.className = 'open-browser-status-badge status-ready';
-            badge.textContent = 'Cloud Ready · Live New Tab';
-        } else {
-            badge.className = 'open-browser-status-badge status-warn';
-            badge.textContent = 'Cloud Browser Key Required on Server';
+        if (permsBtn) permsBtn.style.display = 'none';
+        if (liveTabBtn) liveTabBtn.style.display = 'none';
+        if (recheckBtn) recheckBtn.style.display = 'inline-flex';
+        if (cloudFallbackBtn) cloudFallbackBtn.style.display = cloudBrowserAvailable ? 'inline-flex' : 'none';
+        if (cloudNote) {
+            cloudNote.innerHTML = `To open a real tab directly inside <strong>${escapeHtml(browserLabel)}</strong> (no tab-inside-a-tab), run <code>python bootstrap.py</code> on your PC and click <strong>Check</strong>.`;
+            cloudNote.style.display = 'block';
         }
+        badge.className = 'open-browser-status-badge status-warn';
+        badge.textContent = 'Local Connector Offline';
         return;
     }
 
     if (cloudNote) cloudNote.style.display = 'none';
     if (permsBtn) permsBtn.style.display = 'none';
+    if (cloudFallbackBtn) cloudFallbackBtn.style.display = 'none';
     try {
         const res = await fetch(`/api/browser-status${querySuffix}`);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -1118,10 +1201,13 @@ async function saveAndRecheckLocalBridge() {
 
 function enableCloudBrowserMode() {
     useCloudBrowserSelected = true;
+    applyClientBrowserUi();
     const openBrowserCheckbox = document.getElementById('useOpenBrowserCheckbox');
     if (openBrowserCheckbox) {
         openBrowserCheckbox.checked = false;
         onOpenBrowserModeChanged();
+    } else {
+        refreshOpenBrowserStatus();
     }
     showUiToast('Switched to Cloud Browser mode.', 'success');
 }
@@ -1492,12 +1578,26 @@ function triggerBrowserWorkflow() {
     const remoteHost = isRemoteHosted();
     const browserApiBase = getBrowserApiBaseUrl();
 
+    if (remoteHost && useOpenBrowser && !localBridgeConnected && !useCloudBrowserSelected) {
+        showUiToast(
+            `Start python bootstrap.py on your PC and click Check so Web Agent opens a real tab in ${getActiveBrowserLabel()} (or click Cloud Mode).`,
+            'warn'
+        );
+        const noticeBox = document.getElementById('openBrowserSetupNotice');
+        if (noticeBox) {
+            noticeBox.style.display = 'flex';
+            if (noticeBox.scrollIntoView) noticeBox.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+        refreshOpenBrowserStatus();
+        return;
+    }
+
     activeRunToken = `run_${Math.random().toString(36).slice(2, 10)}_${Date.now()}`;
     activeLiveViewUrl = '';
     const liveTabBtn = document.getElementById('btnOpenLiveTab');
     if (liveTabBtn) liveTabBtn.style.display = 'none';
 
-    if (remoteHost && useOpenBrowser && !isBackground) {
+    if (remoteHost && !localBridgeConnected && useCloudBrowserSelected && !isBackground) {
         const openedTab = openLiveBrowserPlaceholderTab();
         if (!openedTab && typeof window !== 'undefined' && typeof window.open === 'function') {
             showUiToast('Pop-up blocked — allow pop-ups or click "Open Live Tab" once ready.', 'warn');
@@ -1580,7 +1680,7 @@ function triggerBrowserWorkflow() {
         refreshHistoryAfterOutcome();
     };
 
-    const modeValue = remoteHost ? 'cloud' : (useOpenBrowser ? 'attached' : 'isolated');
+    const modeValue = (remoteHost && !localBridgeConnected) ? 'cloud' : (useOpenBrowser ? 'attached' : 'isolated');
     let connectionUrl = `${browserApiBase}/api/run?task=${encodeURIComponent(directiveQuery)}&background_mode=${effectiveBackground}&headless=${effectiveBackground}&browser_mode=${modeValue}&use_document=${useDocument}&run_token=${encodeURIComponent(activeRunToken)}`;
     if (detectedClientBrowser && detectedClientBrowser.id) {
         connectionUrl += `&browser=${encodeURIComponent(detectedClientBrowser.id)}`;
@@ -2067,6 +2167,7 @@ async function sendUserQuery() {
 }
 
 document.addEventListener('DOMContentLoaded', () => {
+    loadSavedBridgeUrl();
     applyClientBrowserUi();
     fetchEnvKeys();
     fetchTaskHistory();
@@ -2107,11 +2208,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
     if (typeof window !== 'undefined' && window.addEventListener) {
         window.addEventListener('focus', () => {
-            if (!isRemoteHosted()) {
-                const openBrowserCheckbox = document.getElementById('useOpenBrowserCheckbox');
-                if (openBrowserCheckbox && openBrowserCheckbox.checked) {
-                    refreshOpenBrowserStatus();
-                }
+            const openBrowserCheckbox = document.getElementById('useOpenBrowserCheckbox');
+            if ((isRemoteHosted() && !useCloudBrowserSelected) || (openBrowserCheckbox && openBrowserCheckbox.checked)) {
+                refreshOpenBrowserStatus();
             }
         });
     }

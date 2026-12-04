@@ -455,6 +455,26 @@ class ExecutionHandoffHistory:
     def _persist(self, active_provider: str, active_model: str):
         if not self.persist_to_db:
             return
+        from core_config.supabase_store import SupabaseStore
+        if TaskHistoryDatabase._use_supabase() and SupabaseStore.is_available():
+            import threading
+            snapshot_kwargs = {
+                "run_key": self.run_key,
+                "task_text": self.task_goal,
+                "active_provider": active_provider,
+                "active_model": active_model,
+                "steps": list(self.steps),
+                "switches": list(self.switches),
+            }
+
+            def _bg_persist():
+                try:
+                    TaskHistoryDatabase.save_handoff_snapshot(**snapshot_kwargs)
+                except Exception as persist_err:
+                    failover_logger.debug(f"Could not persist handoff snapshot: {persist_err}")
+
+            threading.Thread(target=_bg_persist, daemon=True).start()
+            return
         try:
             TaskHistoryDatabase.save_handoff_snapshot(
                 run_key=self.run_key,
