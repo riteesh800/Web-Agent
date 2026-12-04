@@ -141,14 +141,16 @@ class HumanVerificationCoordinator:
             await self.active_gate.wait()
             return
         from core_config.supabase_store import SupabaseStore
-        if not SupabaseStore.is_configured():
+        if not SupabaseStore.is_available():
             await self.active_gate.wait()
             return
-        while not self.active_gate.is_set():
+        while not self.active_gate.is_set() and SupabaseStore.is_available():
             try:
                 await asyncio.wait_for(self.active_gate.wait(), timeout=1.2)
                 return
             except asyncio.TimeoutError:
+                if not SupabaseStore.is_available():
+                    break
                 try:
                     signaled = await asyncio.to_thread(
                         SupabaseStore.check_control_signal,
@@ -160,6 +162,8 @@ class HumanVerificationCoordinator:
                         return
                 except Exception:
                     pass
+        if not self.active_gate.is_set():
+            await self.active_gate.wait()
 
     async def pause_for_verification(self, reason: str = "CAPTCHA or security challenge detected on page") -> str:
         self.is_waiting = True
@@ -1112,6 +1116,8 @@ def format_browser_connection_guidance(error: Any, target_browser: Optional[str]
     """Translate browser attachment errors into simple, browser-specific step-by-step instructions."""
     raw = str(error or "")
     lower = raw.lower()
+    if any(tok in lower for tok in ("browser use cloud", "api.browser-use.com", "cloud browser")):
+        return None
     spec = _infer_browser_spec_from_text(raw, target_browser=target_browser)
     label = spec["label"]
     inspect_url = spec["inspect_url"]
@@ -1134,14 +1140,15 @@ def format_browser_connection_guidance(error: Any, target_browser: Optional[str]
             f"4. Come back here, press Enter (or click 'Run Task'), and click 'Allow' on {label}'s permission popup."
         )
 
-    if any(
+    is_cdp_403 = ("http 403" in lower or "status 403" in lower) and any(
+        hint in lower for hint in ("cdp", "ws://", "websocket", "devtools", "remote debugging", "handshake", "127.0.0.1")
+    )
+    if is_cdp_403 or any(
         token in lower
         for token in (
             "permission-blocked",
             "cdp ws handshake failed",
             "opening handshake",
-            "http 403",
-            "status 403",
         )
     ):
         return (
@@ -1352,8 +1359,17 @@ class BrowserSessionManager:
                 and self.active_session._local.proc.poll() is not None
             )
         ):
+            cloud_kwargs: Dict[str, Any] = {}
+            if is_serverless_environment():
+                raw_cloud_timeout = os.getenv("CLOUD_BROWSER_TIMEOUT", "").strip()
+                try:
+                    parsed_ct = int(float(raw_cloud_timeout)) if raw_cloud_timeout else 10
+                except ValueError:
+                    parsed_ct = 10
+                cloud_kwargs["cloud_timeout"] = max(1, min(240, parsed_ct))
+
             if target_kind == "cloud":
-                self.active_session = Browser(use_cloud=True, live_view=False, keep_alive=True)
+                self.active_session = Browser(use_cloud=True, live_view=False, keep_alive=True, **cloud_kwargs)
             elif target_kind == "cdp":
                 assert expected_cdp_url is not None
                 self.active_session = Browser(cdp_url=expected_cdp_url, keep_alive=True)
@@ -1369,7 +1385,7 @@ class BrowserSessionManager:
                         browser_exe = find_browser_executable(None)
                     except RuntimeError:
                         if os.getenv("BROWSER_USE_API_KEY", "").strip():
-                            self.active_session = Browser(use_cloud=True, live_view=False, keep_alive=True)
+                            self.active_session = Browser(use_cloud=True, live_view=False, keep_alive=True, **cloud_kwargs)
                             self.active_mode = "cloud"
                             self.active_browser_id = "cloud"
                             return self.active_session

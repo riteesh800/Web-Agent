@@ -361,19 +361,25 @@ function buildLiveLoadingHtml() {
 function openLiveBrowserPlaceholderTab() {
     if (typeof window === 'undefined' || typeof window.open !== 'function') return null;
     try {
-        const win = window.open('about:blank', 'web_agent_live_tab');
+        const useHttpPlaceholder = Boolean(
+            window.location && window.location.protocol && window.location.protocol.startsWith('http')
+        );
+        const placeholderUrl = useHttpPlaceholder ? '/live-loading' : 'about:blank';
+        const win = window.open(placeholderUrl, 'web_agent_live_tab');
         if (win && !win.closed) {
             cloudPermPopupGranted = true;
             safeStorageSet('web_agent_popup_granted', '1');
             activeLiveBrowserTab = win;
-            try {
-                if (win.document && win.document.open) {
-                    win.document.open();
-                    win.document.write(buildLiveLoadingHtml());
-                    win.document.close();
+            if (!useHttpPlaceholder) {
+                try {
+                    if (win.document && win.document.open) {
+                        win.document.open();
+                        win.document.write(buildLiveLoadingHtml());
+                        win.document.close();
+                    }
+                } catch (docErr) {
+                    // Ignore cross-origin document write if reusing an active live tab
                 }
-            } catch (docErr) {
-                // Ignore cross-origin document write if reusing an active live tab
             }
             return win;
         }
@@ -381,6 +387,23 @@ function openLiveBrowserPlaceholderTab() {
         // Blocked by popup blocker
     }
     return null;
+}
+
+function endLiveBrowserSession() {
+    const hadLiveUrl = Boolean(activeLiveViewUrl);
+    activeLiveViewUrl = '';
+    const liveBtn = document.getElementById('btnOpenLiveTab');
+    if (liveBtn) liveBtn.style.display = 'none';
+    if (!hadLiveUrl && activeLiveBrowserTab && !activeLiveBrowserTab.closed) {
+        try {
+            if (typeof activeLiveBrowserTab.close === 'function') {
+                activeLiveBrowserTab.close();
+            }
+        } catch (err) {
+            // Ignore cross-origin close restrictions
+        }
+        activeLiveBrowserTab = null;
+    }
 }
 
 function navigateLiveBrowserTab(liveUrl) {
@@ -1543,6 +1566,7 @@ function triggerBrowserWorkflow() {
         const card = document.getElementById('humanVerificationCard');
         if (card) card.style.display = 'none';
         hideMissingInfoWarningCard();
+        endLiveBrowserSession();
         if (activeLiveStreamConnection) {
             activeLiveStreamConnection.close();
             activeLiveStreamConnection = null;
@@ -1586,6 +1610,11 @@ function triggerBrowserWorkflow() {
                     }
                     if (receivedPacket.url) {
                         navigateLiveBrowserTab(receivedPacket.url);
+                    }
+                } else if (receivedPacket.type === 'live_view_ended') {
+                    endLiveBrowserSession();
+                    if (receivedPacket.text) {
+                        appendLogItem(receivedPacket.text, 'entry-status');
                     }
                 } else if (receivedPacket.type === 'model_status') {
                     updateActiveModelDisplay(receivedPacket);

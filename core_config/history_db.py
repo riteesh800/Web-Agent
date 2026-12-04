@@ -22,7 +22,7 @@ class TaskHistoryDatabase:
 
     @classmethod
     def _use_supabase(cls) -> bool:
-        return cls.DB_PATH == cls._DEFAULT_DB_PATH and SupabaseStore.is_configured()
+        return cls.DB_PATH == cls._DEFAULT_DB_PATH and SupabaseStore.is_available()
 
     @classmethod
     def _effective_sqlite_path(cls) -> Path:

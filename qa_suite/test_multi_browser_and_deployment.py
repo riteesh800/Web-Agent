@@ -550,6 +550,13 @@ vm.runInNewContext(source, sandbox);
     assert.strictEqual(liveTab.location.href, 'https://live.browser-use.com/session-123');
     assert.strictEqual(elements.btnOpenLiveTab.style.display, 'inline-flex');
 
+    // Live view ended clears dead live URL and hides Open Live Tab button
+    const tabsCountBeforeEnd = openedTabs.length;
+    streams[1].onmessage({ data: JSON.stringify({ type: 'live_view_ended', text: 'Cloud browser session closed.' }) });
+    assert.strictEqual(elements.btnOpenLiveTab.style.display, 'none');
+    sandbox.focusOrOpenLiveTab();
+    assert.strictEqual(openedTabs.length, tabsCountBeforeEnd);
+
     console.log('FRONTEND_MULTI_BROWSER_OK');
 })().catch((err) => { console.error(err); process.exit(1); });
 """
@@ -648,6 +655,79 @@ vm.runInNewContext(source, sandbox);
         finally:
             SupabaseStore._auth_blocked_until = 0.0
             SupabaseStore._auth_warned = False
+
+    def test_supabase_42501_fallback_and_control_endpoints_graceful_on_cooldown(self):
+        call_count = {"n": 0}
+
+        class PermissionDeniedResponse:
+            status_code = 403
+            text = '{"code":"42501","hint":"Grant the required privileges to the current role with: GRANT SELECT ON public.task_history TO service_role;","message":"permission denied for table task_history"}'
+            content = text.encode("utf-8")
+
+            def raise_for_status(self):
+                raise RuntimeError("403 Forbidden")
+
+        class PermissionDeniedClient:
+            def __init__(self, *args, **kwargs):
+                pass
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+            def request(self, *args, **kwargs):
+                call_count["n"] += 1
+                return PermissionDeniedResponse()
+
+        SupabaseStore._auth_blocked_until = 0.0
+        SupabaseStore._auth_warned = False
+        try:
+            with tempfile.TemporaryDirectory() as tmpdir:
+                fake_sqlite = Path(tmpdir) / "vercel_fallback.db"
+                with (
+                    patch.dict(os.environ, {"VERCEL": "1", "SUPABASE_URL": "https://demo.supabase.co", "SUPABASE_SERVICE_ROLE_KEY": "sb_secret"}),
+                    patch("core_config.supabase_store.httpx.Client", PermissionDeniedClient),
+                    patch.object(TaskHistoryDatabase, "_effective_sqlite_path", return_value=fake_sqlite),
+                ):
+                    with self.assertLogs("web_agent.supabase", level="WARNING") as supa_logs:
+                        # First call triggers 403 -> cooldown and falls back to SQLite
+                        TaskHistoryDatabase.record_task("Test fallback task", True)
+                    self.assertTrue(any("deployment/supabase_schema.sql" in msg for msg in supa_logs.output))
+                    self.assertFalse(SupabaseStore.is_available())
+                    self.assertEqual(call_count["n"], 1)
+
+                    # Subsequent TaskHistoryDatabase calls skip Supabase cleanly without hitting HTTP or logging warnings
+                    TaskHistoryDatabase.save_handoff_snapshot("run_1", "Test", "gemini", "m1", [], [])
+                    recent = TaskHistoryDatabase.get_recent_tasks(limit=5)
+                    self.assertEqual(len(recent), 1)
+                    self.assertEqual(recent[0]["task"], "Test fallback task")
+                    self.assertEqual(call_count["n"], 1)
+
+                    client = TestClient(build_server_app())
+                    for endpoint in ("/api/stop", "/api/resume-verification", "/api/continue-missing-info"):
+                        resp = client.post(endpoint, json={"run_token": "tok_cooldown"})
+                        self.assertEqual(resp.status_code, 200)
+                        self.assertFalse(resp.json()["success"])
+
+                    health = client.get("/api/health")
+                    self.assertEqual(health.status_code, 200)
+                    self.assertTrue(health.json()["supabase_configured"])
+                    self.assertFalse(health.json()["supabase_available"])
+
+                    loading_page = client.get("/live-loading")
+                    self.assertEqual(loading_page.status_code, 200)
+                    self.assertIn("Launching Cloud Browser Tab", loading_page.text)
+        finally:
+            SupabaseStore._auth_blocked_until = 0.0
+            SupabaseStore._auth_warned = False
+
+    def test_cloud_403_does_not_trigger_local_edge_guidance_and_schema_has_grants(self):
+        self.assertIsNone(
+            format_browser_connection_guidance("Browser Use Cloud POST /browsers failed: HTTP 403 Forbidden")
+        )
+        schema_sql = (Path(suite_directory) / "deployment" / "supabase_schema.sql").read_text(encoding="utf-8")
+        self.assertIn("GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;", schema_sql)
+        self.assertIn("GRANT ALL PRIVILEGES ON TABLE public.task_history TO anon, authenticated, service_role;", schema_sql)
+        self.assertIn("GRANT ALL PRIVILEGES ON TABLE public.attached_documents TO anon, authenticated, service_role;", schema_sql)
 
 
 if __name__ == "__main__":

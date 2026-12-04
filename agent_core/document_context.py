@@ -295,14 +295,16 @@ class MissingInfoCoordinator:
             return
         from core_config.environment_loader import is_serverless_environment
         from core_config.supabase_store import SupabaseStore
-        if not (is_serverless_environment() and SupabaseStore.is_configured()):
+        if not (is_serverless_environment() and SupabaseStore.is_available()):
             await self.active_gate.wait()
             return
-        while not self.active_gate.is_set():
+        while not self.active_gate.is_set() and SupabaseStore.is_available():
             try:
                 await asyncio.wait_for(self.active_gate.wait(), timeout=1.2)
                 return
             except asyncio.TimeoutError:
+                if not SupabaseStore.is_available():
+                    break
                 try:
                     signaled = await asyncio.to_thread(
                         SupabaseStore.check_control_signal,
@@ -314,6 +316,8 @@ class MissingInfoCoordinator:
                         return
                 except Exception:
                     pass
+        if not self.active_gate.is_set():
+            await self.active_gate.wait()
 
     async def pause_for_missing_info(self, missing_fields: str = "", details: str = "") -> str:
         clean_fields = (missing_fields or "").strip() or "Unspecified question/field"

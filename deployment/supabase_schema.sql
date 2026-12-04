@@ -35,7 +35,8 @@ ALTER TABLE public.task_history DISABLE ROW LEVEL SECURITY;
 ALTER TABLE public.handoff_history DISABLE ROW LEVEL SECURITY;
 ALTER TABLE public.attached_documents DISABLE ROW LEVEL SECURITY;
 
-GRANT ALL ON TABLE public.task_history TO anon, authenticated, service_role;
-GRANT ALL ON TABLE public.handoff_history TO anon, authenticated, service_role;
-GRANT ALL ON TABLE public.attached_documents TO anon, authenticated, service_role;
+GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
+GRANT ALL PRIVILEGES ON TABLE public.task_history TO anon, authenticated, service_role;
+GRANT ALL PRIVILEGES ON TABLE public.handoff_history TO anon, authenticated, service_role;
+GRANT ALL PRIVILEGES ON TABLE public.attached_documents TO anon, authenticated, service_role;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO anon, authenticated, service_role;

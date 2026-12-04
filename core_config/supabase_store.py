@@ -72,11 +72,23 @@ class SupabaseStore:
                 if not cls._auth_warned:
                     cls._auth_warned = True
                     body_preview = (getattr(resp, "text", "") or "").strip()[:300]
+                    lower_body = body_preview.lower()
+                    if "42501" in lower_body or "permission denied for table" in lower_body:
+                        remediation = (
+                            "Run deployment/supabase_schema.sql in your Supabase SQL Editor "
+                            "to grant table privileges to service_role and disable RLS."
+                        )
+                    else:
+                        remediation = (
+                            "Check SUPABASE_SERVICE_ROLE_KEY (use service_role / sb_secret_, not anon/publishable) "
+                            "or run deployment/supabase_schema.sql."
+                        )
                     logger.warning(
-                        "Supabase HTTP %s on %s (%s). Check SUPABASE_SERVICE_ROLE_KEY (use service_role / sb_secret_, not anon/publishable) or disable RLS. Cooling down for %.0fs.",
+                        "Supabase HTTP %s on %s (%s). %s Cooling down for %.0fs.",
                         resp.status_code,
                         table,
                         body_preview,
+                        remediation,
                         cls._AUTH_COOLDOWN_S,
                     )
             resp.raise_for_status()

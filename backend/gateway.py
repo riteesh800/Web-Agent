@@ -102,6 +102,24 @@ async def serve_brand_mark(incoming_call):
     return HTMLResponse(status_code=404)
 
 
+async def render_live_loading_page(incoming_call):
+    html = (
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
+        "<title>Web Agent — Live Browser</title>"
+        "<style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;"
+        "background:#080a0f;color:#f1f5f9;font-family:Inter,system-ui,sans-serif;}"
+        ".box{max-width:440px;text-align:center;padding:32px;border-radius:16px;"
+        "background:#0e121b;border:1px solid rgba(255,255,255,0.12);}"
+        ".spin{width:34px;height:34px;margin:0 auto 18px;border:3px solid rgba(56,189,248,0.2);"
+        "border-top-color:#38bdf8;border-radius:50%;animation:s 0.9s linear infinite;}"
+        "@keyframes s{to{transform:rotate(360deg);}}h2{margin:0 0 10px;font-size:18px;}"
+        "p{margin:0;color:#94a3b8;font-size:14px;line-height:1.5;}</style></head>"
+        "<body><div class=\"box\"><div class=\"spin\"></div><h2>Launching Cloud Browser Tab...</h2>"
+        "<p>Please wait a few seconds while the AI agent starts your live browser session.</p></div></body></html>"
+    )
+    return HTMLResponse(html, headers={"Cache-Control": "no-store, no-cache, must-revalidate"})
+
+
 async def get_keys_action(incoming_call):
     ConfigRegistry.sync_environment()
     raw_keys = {
@@ -303,9 +321,12 @@ async def resume_verification_action(incoming_call):
         run_token = await _extract_optional_run_token(incoming_call)
         coordinator = HumanVerificationCoordinator.get_coordinator()
         resumed = coordinator.resolve_verification()
-        if not resumed and run_token and is_serverless_environment() and SupabaseStore.is_configured():
-            await asyncio.to_thread(SupabaseStore.publish_control_signal, run_token, "resume_verification")
-            resumed = True
+        if not resumed and run_token and is_serverless_environment() and SupabaseStore.is_available():
+            try:
+                await asyncio.to_thread(SupabaseStore.publish_control_signal, run_token, "resume_verification")
+                resumed = True
+            except Exception as signal_err:
+                service_logger.warning("Could not publish resume_verification control signal: %s", signal_err)
         if resumed:
             return JSONResponse({
                 "success": True,
@@ -324,9 +345,12 @@ async def continue_missing_info_action(incoming_call):
         run_token = await _extract_optional_run_token(incoming_call)
         coordinator = MissingInfoCoordinator.get_coordinator()
         resumed = coordinator.resolve_continue()
-        if not resumed and run_token and is_serverless_environment() and SupabaseStore.is_configured():
-            await asyncio.to_thread(SupabaseStore.publish_control_signal, run_token, "continue_missing_info")
-            resumed = True
+        if not resumed and run_token and is_serverless_environment() and SupabaseStore.is_available():
+            try:
+                await asyncio.to_thread(SupabaseStore.publish_control_signal, run_token, "continue_missing_info")
+                resumed = True
+            except Exception as signal_err:
+                service_logger.warning("Could not publish continue_missing_info control signal: %s", signal_err)
         if resumed:
             return JSONResponse({
                 "success": True,
@@ -398,9 +422,12 @@ async def stop_browser_task_action(incoming_call):
         run_token = await _extract_optional_run_token(incoming_call)
         task_coordinator = TaskExecutionCoordinator.get_coordinator()
         stopped = await task_coordinator.request_stop(terminate_browser=True)
-        if not stopped and run_token and is_serverless_environment() and SupabaseStore.is_configured():
-            await asyncio.to_thread(SupabaseStore.publish_control_signal, run_token, "stop")
-            stopped = True
+        if not stopped and run_token and is_serverless_environment() and SupabaseStore.is_available():
+            try:
+                await asyncio.to_thread(SupabaseStore.publish_control_signal, run_token, "stop")
+                stopped = True
+            except Exception as signal_err:
+                service_logger.warning("Could not publish stop control signal: %s", signal_err)
         if stopped:
             return JSONResponse({
                 "success": True,
@@ -769,7 +796,8 @@ async def browser_agent_stream(incoming_call):
                     if "max_steps" in run_params:
                         run_kwargs["max_steps"] = max(1, int(ConfigRegistry.read_numeric_setting("AGENT_MAX_STEPS", 300)))
                     if "timeout" in run_params:
-                        run_kwargs["timeout"] = max(30.0, float(ConfigRegistry.read_numeric_setting("AGENT_MAX_TIMEOUT", 3600.0)))
+                        default_timeout = 80.0 if is_serverless_environment() else 3600.0
+                        run_kwargs["timeout"] = max(30.0, float(ConfigRegistry.read_numeric_setting("AGENT_MAX_TIMEOUT", default_timeout)))
                 except Exception:
                     pass
                 return await navigation_agent.run(**run_kwargs)
@@ -778,6 +806,7 @@ async def browser_agent_stream(incoming_call):
             task_coordinator.attach_task(run_id, async_worker)
 
             last_remote_stop_poll = 0.0
+            last_sse_emit = time.monotonic()
             check_remote_stop = bool(run_token and is_serverless_environment() and SupabaseStore.is_available())
 
             while not async_worker.done():
@@ -798,8 +827,13 @@ async def browser_agent_stream(incoming_call):
                     break
                 try:
                     packet = await asyncio.wait_for(stream_queue.get(), timeout=0.15)
+                    last_sse_emit = time.monotonic()
                     yield _format_stream_packet(packet)
                 except asyncio.TimeoutError:
+                    now_ts = time.monotonic()
+                    if (now_ts - last_sse_emit) >= 10.0:
+                        last_sse_emit = now_ts
+                        yield ": keepalive\n\n"
                     continue
 
             if stop_event.is_set() or task_coordinator.stop_requested or await _is_client_disconnected():
@@ -867,7 +901,11 @@ async def browser_agent_stream(incoming_call):
                     TaskHistoryDatabase.record_task(goal_directive, False)
                 except Exception:
                     pass
-                guidance = format_browser_connection_guidance(caught_fault, target_browser=requested_browser_id)
+                guidance = (
+                    format_browser_connection_guidance(caught_fault, target_browser=requested_browser_id)
+                    if browser_mode == "attached"
+                    else None
+                )
                 if guidance:
                     yield f"data: {json.dumps({'type': 'error', 'text': guidance})}\n\n"
                 else:
@@ -887,7 +925,8 @@ async def browser_agent_stream(incoming_call):
                     await asyncio.wait_for(manager_handle.terminate_session(), timeout=5.0)
                 except Exception:
                     pass
-            if run_token and is_serverless_environment() and SupabaseStore.is_configured():
+                yield f"data: {json.dumps({'type': 'live_view_ended', 'text': '🌐 Cloud browser session closed.'})}\n\n"
+            if run_token and is_serverless_environment() and SupabaseStore.is_available():
                 try:
                     await asyncio.to_thread(SupabaseStore.clear_control_signals, run_token)
                 except Exception:
@@ -1007,6 +1046,7 @@ async def system_readiness_check(incoming_call):
         "status": "online",
         "environment": "vercel" if is_serverless_environment() else "local",
         "supabase_configured": SupabaseStore.is_configured(),
+        "supabase_available": SupabaseStore.is_available(),
         "cloud_browser_available": bool(ConfigRegistry.lookup_secret("BROWSER_USE_API_KEY")),
         "supported_browsers": ["chrome", "edge", "brave"],
         "providers": providers,
@@ -1058,6 +1098,7 @@ def build_server_app():
     static_assets_path = ConfigRegistry.ui_directory
     configured_routes = [
         Route("/", render_main_interface, methods=["GET"]),
+        Route("/live-loading", render_live_loading_page, methods=["GET"]),
         Route("/media/brand_mark.png", serve_brand_mark, methods=["GET"]),
         Route("/logo.png", serve_brand_mark, methods=["GET"]),
         Route("/api/run", browser_agent_stream, methods=["GET"]),
