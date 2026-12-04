@@ -70,6 +70,8 @@ BROWSER_SPEED_DIRECTIVES = (
     "2. NAVIGATION, DATES & AVOIDING URL GUESSING:\n"
     "   - For simple search/read tasks on known generic search sites (`amazon.com/s?k=`, `youtube.com/results?search_query=`, "
     "`google.com/search?q=`, `en.wikipedia.org/wiki/Special:Search?search=`), direct search URLs are great.\n"
+    "   - When the user asks to open or search a well-known website (e.g. 'open amazon', 'search and open amazon', 'open youtube'), "
+    "navigate DIRECTLY to that site's URL (e.g. `https://www.amazon.com`) instead of searching on Google first. Once an 'open <site>' goal loads cleanly, call `finish` immediately.\n"
     "   - For interactive booking, ticketing, checkout, food/travel, or account sites, navigate to the site's root/requested URL and use its "
     "real search bar, location picker, and filters — NEVER invent deep URLs or guess date slugs from memory "
     "(check `datetime.date.today()` in Python whenever today's date is needed).\n\n"

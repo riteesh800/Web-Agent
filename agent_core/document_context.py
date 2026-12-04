@@ -93,6 +93,7 @@ class AttachedDocumentStore:
         self.uploaded_at: Optional[float] = None
         self._toggle_listener: Optional[Callable[[bool], None]] = None
         self._allow_supabase_sync: bool = True
+        self._last_hydrate_ts: float = 0.0
 
     @classmethod
     def get_store(cls) -> "AttachedDocumentStore":
@@ -107,7 +108,7 @@ class AttachedDocumentStore:
             return
         try:
             from core_config.supabase_store import SupabaseStore
-            if not SupabaseStore.is_configured():
+            if not SupabaseStore.is_available():
                 return
             SupabaseStore.save_attached_document(
                 doc_id=self.doc_id,
@@ -124,9 +125,13 @@ class AttachedDocumentStore:
     def _hydrate_from_supabase_if_needed(self) -> None:
         if not self._allow_supabase_sync or self.doc_id:
             return
+        now = time.monotonic()
+        if self._last_hydrate_ts and (now - self._last_hydrate_ts) < 15.0:
+            return
+        self._last_hydrate_ts = now
         try:
             from core_config.supabase_store import SupabaseStore
-            if not SupabaseStore.is_configured():
+            if not SupabaseStore.is_available():
                 return
             remote = SupabaseStore.get_attached_document()
             if not remote:

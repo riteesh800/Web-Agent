@@ -1,5 +1,6 @@
 import json
 import logging
+import time
 from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
@@ -12,7 +13,10 @@ logger = logging.getLogger("web_agent.supabase")
 class SupabaseStore:
     """Lightweight PostgREST client for Supabase persistence (task_history, handoff_history, attached_documents)."""
 
-    _TIMEOUT_S = 6.0
+    _TIMEOUT_S = 4.0
+    _AUTH_COOLDOWN_S = 60.0
+    _auth_blocked_until: float = 0.0
+    _auth_warned: bool = False
 
     @classmethod
     def _credentials(cls) -> Optional[Tuple[str, str]]:
@@ -30,6 +34,10 @@ class SupabaseStore:
         return cls._credentials() is not None
 
     @classmethod
+    def is_available(cls) -> bool:
+        return cls.is_configured() and time.monotonic() >= cls._auth_blocked_until
+
+    @classmethod
     def _request(
         cls,
         method: str,
@@ -42,6 +50,8 @@ class SupabaseStore:
         creds = cls._credentials()
         if creds is None:
             raise RuntimeError("Supabase is not configured.")
+        if time.monotonic() < cls._auth_blocked_until:
+            raise RuntimeError("Supabase temporarily skipped after 401/403 authorization failure.")
         base_url, api_key = creds
         headers = {
             "apikey": api_key,
@@ -57,7 +67,20 @@ class SupabaseStore:
         endpoint = f"{base_url}/rest/v1/{table}"
         with httpx.Client(timeout=cls._TIMEOUT_S) as client:
             resp = client.request(method, endpoint, params=params, json=json_body, headers=headers)
+            if getattr(resp, "status_code", 200) in (401, 403):
+                cls._auth_blocked_until = time.monotonic() + cls._AUTH_COOLDOWN_S
+                if not cls._auth_warned:
+                    cls._auth_warned = True
+                    body_preview = (getattr(resp, "text", "") or "").strip()[:300]
+                    logger.warning(
+                        "Supabase HTTP %s on %s (%s). Check SUPABASE_SERVICE_ROLE_KEY (use service_role / sb_secret_, not anon/publishable) or disable RLS. Cooling down for %.0fs.",
+                        resp.status_code,
+                        table,
+                        body_preview,
+                        cls._AUTH_COOLDOWN_S,
+                    )
             resp.raise_for_status()
+            cls._auth_blocked_until = 0.0
             if not resp.content:
                 return None
             return resp.json()

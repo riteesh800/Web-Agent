@@ -610,6 +610,45 @@ vm.runInNewContext(source, sandbox);
             self.assertEqual(resp_m.status_code, 200)
             self.assertTrue(resp_m.json()["success"])
 
+    def test_supabase_403_triggers_cooldown_without_spam(self):
+        call_count = {"n": 0}
+
+        class ForbiddenResponse:
+            status_code = 403
+            text = '{"message":"permission denied"}'
+            content = b'{"message":"permission denied"}'
+
+            def raise_for_status(self):
+                raise RuntimeError("403 Forbidden")
+
+        class ForbiddenClient:
+            def __init__(self, *args, **kwargs):
+                pass
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+            def request(self, *args, **kwargs):
+                call_count["n"] += 1
+                return ForbiddenResponse()
+
+        SupabaseStore._auth_blocked_until = 0.0
+        SupabaseStore._auth_warned = False
+        try:
+            with (
+                patch.dict(os.environ, {"SUPABASE_URL": "https://demo.supabase.co", "SUPABASE_SERVICE_ROLE_KEY": "sb_secret"}),
+                patch("core_config.supabase_store.httpx.Client", ForbiddenClient),
+            ):
+                with self.assertRaises(RuntimeError):
+                    SupabaseStore.get_recent_tasks(limit=5)
+                self.assertFalse(SupabaseStore.is_available())
+                with self.assertRaises(RuntimeError):
+                    SupabaseStore.get_recent_tasks(limit=5)
+                self.assertEqual(call_count["n"], 1)
+        finally:
+            SupabaseStore._auth_blocked_until = 0.0
+            SupabaseStore._auth_warned = False
+
 
 if __name__ == "__main__":
     unittest.main()

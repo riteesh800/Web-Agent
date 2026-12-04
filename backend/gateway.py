@@ -740,9 +740,10 @@ async def browser_agent_stream(incoming_call):
                     verification_controller = build_verification_controller()
                     system_extension = BROWSER_SPEED_DIRECTIVES
 
-                reasoning_level = (ConfigRegistry.lookup_secret("AGENT_REASONING") or "medium").lower()
+                default_reasoning = "low" if is_serverless_environment() else "medium"
+                reasoning_level = (ConfigRegistry.lookup_secret("AGENT_REASONING") or default_reasoning).lower()
                 if reasoning_level not in {"low", "medium", "high"}:
-                    reasoning_level = "medium"
+                    reasoning_level = default_reasoning
 
                 workspace_path = prepare_agent_workspace()
                 workspace_holder["path"] = workspace_path
@@ -777,17 +778,20 @@ async def browser_agent_stream(incoming_call):
             task_coordinator.attach_task(run_id, async_worker)
 
             last_remote_stop_poll = 0.0
-            check_remote_stop = bool(run_token and is_serverless_environment() and SupabaseStore.is_configured())
+            check_remote_stop = bool(run_token and is_serverless_environment() and SupabaseStore.is_available())
 
             while not async_worker.done():
                 if check_remote_stop and (time.monotonic() - last_remote_stop_poll) >= 1.5:
                     last_remote_stop_poll = time.monotonic()
-                    try:
-                        if await asyncio.to_thread(SupabaseStore.check_control_signal, run_token, "stop"):
-                            stop_event.set()
-                            task_coordinator.stop_requested = True
-                    except Exception:
-                        pass
+                    if not SupabaseStore.is_available():
+                        check_remote_stop = False
+                    else:
+                        try:
+                            if await asyncio.to_thread(SupabaseStore.check_control_signal, run_token, "stop"):
+                                stop_event.set()
+                                task_coordinator.stop_requested = True
+                        except Exception:
+                            pass
                 if stop_event.is_set() or await _is_client_disconnected():
                     if not async_worker.done():
                         async_worker.cancel()
