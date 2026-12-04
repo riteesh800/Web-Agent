@@ -44,9 +44,9 @@ _OPENAI_ONLY_SETTINGS = frozenset({
 DEFAULT_GEMINI_MODEL = "gemini-3-flash-preview"
 DEFAULT_GEMINI_FALLBACK_MODELS = (
     "gemini-3-flash-preview",
+    "gemini-3.5-flash",
     "gemini-3.5-flash-lite",
     "gemini-3.8-flash",
-    "gemini-3.5-flash",
     "gemini-3.1-flash-lite",
 )
 DEFAULT_GROQ_MODEL = "qwen/qwen3.8-27b"
@@ -957,8 +957,11 @@ class ResilientModelBridge(WrapperModel):
         previous_model: Optional[str],
         force_compact: bool = False,
     ) -> Tuple[str, Any, ModelResponse]:
+        from core_config.environment_loader import is_serverless_environment
+
         total_candidates = len(slot.fallback_models)
-        max_submodel_tries = min(total_candidates, 4) if total_candidates > 1 else 1
+        submodel_cap = 2 if (is_serverless_environment() and len(self.providers) > 1) else 4
+        max_submodel_tries = min(total_candidates, submodel_cap) if total_candidates > 1 else 1
         last_err: Optional[Exception] = None
 
         for offset in range(max_submodel_tries):
@@ -1413,8 +1416,11 @@ def construct_agent_llm(
     openai_credential = ConfigRegistry.lookup_secret("OPENAI_API_KEY")
     claude_credential = ConfigRegistry.lookup_secret("ANTHROPIC_API_KEY")
     from core_config.environment_loader import is_serverless_environment
-    default_latency = 16.0 if is_serverless_environment() else 28.0
+    serverless = is_serverless_environment()
+    default_latency = 12.0 if serverless else 28.0
     latency_limit = ConfigRegistry.read_numeric_setting("AI_ENGINE_TIMEOUT", default_latency)
+    if serverless:
+        latency_limit = min(latency_limit, 12.0)
 
     slots: List[ProviderSlot] = []
 

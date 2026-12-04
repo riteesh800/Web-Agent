@@ -1517,9 +1517,11 @@ function triggerBrowserWorkflow() {
     const liveTabBtn = document.getElementById('btnOpenLiveTab');
     if (liveTabBtn) liveTabBtn.style.display = 'none';
 
+    let popupBlockedNotice = false;
     if (remoteHost && useOpenBrowser && !isBackground) {
         const openedTab = openLiveBrowserPlaceholderTab();
         if (!openedTab && typeof window !== 'undefined' && typeof window.open === 'function') {
+            popupBlockedNotice = true;
             showUiToast('Pop-up blocked — allow pop-ups or click "Open Live Tab" once ready.', 'warn');
         }
     }
@@ -1560,6 +1562,9 @@ function triggerBrowserWorkflow() {
     }
 
     appendLogItem(`Starting task: "${directiveQuery}"`, 'entry-status');
+    if (popupBlockedNotice) {
+        appendLogItem('⚠️ Pop-up blocked by browser — allow pop-ups or click "Open Live Tab ↗" above once ready.', 'entry-warn');
+    }
 
     if (activeLiveStreamConnection) {
         activeLiveStreamConnection.close();

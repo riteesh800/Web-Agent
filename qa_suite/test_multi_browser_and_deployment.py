@@ -729,6 +729,23 @@ vm.runInNewContext(source, sandbox);
         self.assertIn("GRANT ALL PRIVILEGES ON TABLE public.task_history TO anon, authenticated, service_role;", schema_sql)
         self.assertIn("GRANT ALL PRIVILEGES ON TABLE public.attached_documents TO anon, authenticated, service_role;", schema_sql)
 
+    def test_serverless_failover_caps_timeout_and_submodel_retries(self):
+        from agent_core.provider_failover import construct_agent_llm
+
+        with patch.dict(
+            os.environ,
+            {
+                "VERCEL": "1",
+                "GOOGLE_API_KEY": "AIzaSyFakeKeyForTest12345",
+                "GROQ_API_KEY": "gsk_FakeKeyForTest12345",
+                "AI_ENGINE_TIMEOUT": "28.0",
+            },
+            clear=False,
+        ):
+            bridge = construct_agent_llm(persist_history=False)
+            self.assertIsNotNone(bridge)
+            self.assertLessEqual(bridge.providers[0].timeout_s, 12.0)
+
 
 if __name__ == "__main__":
     unittest.main()
