@@ -151,13 +151,69 @@ class SupabaseStore:
         rows = cls._request(
             "GET",
             "handoff_history",
-            params={"select": "run_key", "order": "updated_at.desc", "offset": "10", "limit": "50"},
+            params={
+                "select": "run_key",
+                "run_key": "not.like.__ctrl__%",
+                "order": "updated_at.desc",
+                "offset": "10",
+                "limit": "50",
+            },
         )
         if isinstance(rows, list) and rows:
             for stale in rows:
                 rk = stale.get("run_key")
                 if rk:
                     cls._request("DELETE", "handoff_history", params={"run_key": f"eq.{rk}"})
+
+    # ------------------------------------------------------------------
+    # Serverless Cross-Instance Control Signals
+    # ------------------------------------------------------------------
+    @classmethod
+    def publish_control_signal(cls, run_token: str, signal_name: str) -> None:
+        clean_token = (run_token or "").strip()
+        clean_signal = (signal_name or "").strip()
+        if not clean_token or not clean_signal:
+            return
+        run_key = f"__ctrl__{clean_token}__{clean_signal}"
+        cls._request(
+            "POST",
+            "handoff_history",
+            params={"on_conflict": "run_key"},
+            json_body={
+                "run_key": run_key,
+                "task": clean_signal,
+                "active_provider": "control",
+                "active_model": "1",
+                "steps_json": "[]",
+                "switches_json": "[]",
+            },
+            prefer="resolution=merge-duplicates,return=minimal",
+        )
+
+    @classmethod
+    def check_control_signal(cls, run_token: str, signal_name: str) -> bool:
+        clean_token = (run_token or "").strip()
+        clean_signal = (signal_name or "").strip()
+        if not clean_token or not clean_signal:
+            return False
+        run_key = f"__ctrl__{clean_token}__{clean_signal}"
+        rows = cls._request(
+            "GET",
+            "handoff_history",
+            params={"select": "run_key", "run_key": f"eq.{run_key}", "limit": "1"},
+        )
+        return isinstance(rows, list) and len(rows) > 0
+
+    @classmethod
+    def clear_control_signals(cls, run_token: str) -> None:
+        clean_token = (run_token or "").strip()
+        if not clean_token:
+            return
+        cls._request(
+            "DELETE",
+            "handoff_history",
+            params={"run_key": f"like.__ctrl__{clean_token}__*"},
+        )
 
     @classmethod
     def get_handoff_snapshot(cls, run_key: str) -> Optional[Dict[str, Any]]:

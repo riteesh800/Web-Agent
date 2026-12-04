@@ -3,8 +3,11 @@ import inspect
 import json
 import logging
 import os
+import shutil
 import threading
+import time
 import webbrowser
+from pathlib import Path
 from typing import Any, Optional
 
 import uvicorn
@@ -13,7 +16,12 @@ from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Stream
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from core_config.environment_loader import ConfigRegistry, VaultManager, is_serverless_environment
+from core_config.environment_loader import (
+    ConfigRegistry,
+    VaultManager,
+    configure_serverless_runtime_dirs,
+    is_serverless_environment,
+)
 from core_config.history_db import TaskHistoryDatabase
 from core_config.supabase_store import SupabaseStore
 from agent_core.stream_collector import ConsoleLogCollector
@@ -280,10 +288,24 @@ async def dialogue_turn_action(incoming_call):
         return JSONResponse({"error": str(caught_fault), "reply": f"❌ Error: {str(caught_fault)}"}, status_code=500)
 
 
+async def _extract_optional_run_token(incoming_call) -> str:
+    try:
+        body = await incoming_call.json()
+        if isinstance(body, dict):
+            return str(body.get("run_token") or "").strip()
+    except Exception:
+        pass
+    return str(incoming_call.query_params.get("run_token") or "").strip()
+
+
 async def resume_verification_action(incoming_call):
     try:
+        run_token = await _extract_optional_run_token(incoming_call)
         coordinator = HumanVerificationCoordinator.get_coordinator()
         resumed = coordinator.resolve_verification()
+        if not resumed and run_token and is_serverless_environment() and SupabaseStore.is_configured():
+            await asyncio.to_thread(SupabaseStore.publish_control_signal, run_token, "resume_verification")
+            resumed = True
         if resumed:
             return JSONResponse({
                 "success": True,
@@ -299,8 +321,12 @@ async def resume_verification_action(incoming_call):
 
 async def continue_missing_info_action(incoming_call):
     try:
+        run_token = await _extract_optional_run_token(incoming_call)
         coordinator = MissingInfoCoordinator.get_coordinator()
         resumed = coordinator.resolve_continue()
+        if not resumed and run_token and is_serverless_environment() and SupabaseStore.is_configured():
+            await asyncio.to_thread(SupabaseStore.publish_control_signal, run_token, "continue_missing_info")
+            resumed = True
         if resumed:
             return JSONResponse({
                 "success": True,
@@ -369,8 +395,12 @@ async def toggle_document_mode_action(incoming_call):
 
 async def stop_browser_task_action(incoming_call):
     try:
+        run_token = await _extract_optional_run_token(incoming_call)
         task_coordinator = TaskExecutionCoordinator.get_coordinator()
         stopped = await task_coordinator.request_stop(terminate_browser=True)
+        if not stopped and run_token and is_serverless_environment() and SupabaseStore.is_configured():
+            await asyncio.to_thread(SupabaseStore.publish_control_signal, run_token, "stop")
+            stopped = True
         if stopped:
             return JSONResponse({
                 "success": True,
@@ -384,8 +414,22 @@ async def stop_browser_task_action(incoming_call):
         return JSONResponse({"success": False, "error": str(caught_fault)}, status_code=500)
 
 
+def _read_worker_log_tail(workspace_path: Optional[Path], max_chars: int = 1200) -> str:
+    if workspace_path is None:
+        return ""
+    worker_log = workspace_path / ".browser-use" / "worker.log"
+    if not worker_log.is_file():
+        return ""
+    try:
+        text = worker_log.read_text(encoding="utf-8", errors="replace").strip()
+        return text[-max_chars:] if len(text) > max_chars else text
+    except OSError:
+        return ""
+
+
 async def browser_agent_stream(incoming_call):
     goal_directive = incoming_call.query_params.get("task", "").strip()
+    run_token = (incoming_call.query_params.get("run_token") or "").strip() or None
     is_background = (
         incoming_call.query_params.get("background_mode")
         or incoming_call.query_params.get("headless", "false")
@@ -416,14 +460,16 @@ async def browser_agent_stream(incoming_call):
         browser_label = get_browser_spec(requested_browser_id)["label"]
         serverless_msg = (
             f"This app is running on Vercel cloud, which cannot directly attach to {browser_label} on your computer. "
-            "Run the Local Browser Connector on your laptop (python bootstrap.py) so this page opens a new tab in your browser, "
-            "or uncheck 'Use Open Browser' if Browser-Use Cloud is configured."
+            "Use Cloud Browser mode (recommended) so it runs in the cloud and opens a live tab in front of you."
         )
 
         async def _serverless_attached_stream():
             yield f"data: {json.dumps({'type': 'error', 'text': serverless_msg})}\n\n"
             yield f"data: {json.dumps({'type': 'done'})}\n\n"
         return StreamingResponse(_serverless_attached_stream(), media_type="text/event-stream")
+
+    if is_serverless_environment() and browser_mode == "isolated" and ConfigRegistry.lookup_secret("BROWSER_USE_API_KEY"):
+        browser_mode = "cloud"
 
     effective_background = False if browser_mode == "attached" else is_background
     use_doc_param = incoming_call.query_params.get("use_document")
@@ -456,12 +502,17 @@ async def browser_agent_stream(incoming_call):
 
     coordinator = HumanVerificationCoordinator.get_coordinator()
     coordinator.reset()
+    if hasattr(coordinator, "set_run_token"):
+        coordinator.set_run_token(run_token)
     missing_info_coordinator = MissingInfoCoordinator.get_coordinator()
     missing_info_coordinator.reset()
+    if hasattr(missing_info_coordinator, "set_run_token"):
+        missing_info_coordinator.set_run_token(run_token)
 
     task_coordinator = TaskExecutionCoordinator.get_coordinator()
     run_id, stop_event = task_coordinator.begin_run()
     manager_handle = BrowserSessionManager.obtain_manager()
+    workspace_holder: dict[str, Optional[Path]] = {"path": None}
 
     def _on_verification_signal(evt_dict: dict):
         try:
@@ -621,6 +672,7 @@ async def browser_agent_stream(incoming_call):
                                 except Exception:
                                     pass
                     elif browser_mode == "cloud":
+                        configure_serverless_runtime_dirs()
                         browser_handle = await manager_handle.acquire_session(
                             background_operation=False,
                             browser_mode="cloud",
@@ -630,6 +682,13 @@ async def browser_agent_stream(incoming_call):
                             and asyncio.iscoroutinefunction(getattr(browser_handle, "start", None))
                         ):
                             await browser_handle.start()
+                        live_url = getattr(browser_handle, "live_url", None)
+                        if live_url:
+                            _publish_model_event({
+                                "type": "live_view",
+                                "url": live_url,
+                                "text": "🌐 Live cloud browser ready — opening in a new tab...",
+                            })
                     else:
                         browser_handle = await manager_handle.acquire_session(background_operation=effective_background)
                         if (
@@ -685,6 +744,9 @@ async def browser_agent_stream(incoming_call):
                 if reasoning_level not in {"low", "medium", "high"}:
                     reasoning_level = "medium"
 
+                workspace_path = prepare_agent_workspace()
+                workspace_holder["path"] = workspace_path
+
                 navigation_agent = Agent(
                     task=goal_directive,
                     llm=llm_runtime,
@@ -692,7 +754,7 @@ async def browser_agent_stream(incoming_call):
                     controller=verification_controller,
                     extend_system_message=system_extension,
                     reasoning=reasoning_level,
-                    workspace=prepare_agent_workspace(),
+                    workspace=workspace_path,
                     highlight_actions=False,
                     mode="ultrafast",
                     judge=False,
@@ -714,7 +776,18 @@ async def browser_agent_stream(incoming_call):
             async_worker = asyncio.create_task(_execute_pipeline())
             task_coordinator.attach_task(run_id, async_worker)
 
+            last_remote_stop_poll = 0.0
+            check_remote_stop = bool(run_token and is_serverless_environment() and SupabaseStore.is_configured())
+
             while not async_worker.done():
+                if check_remote_stop and (time.monotonic() - last_remote_stop_poll) >= 1.5:
+                    last_remote_stop_poll = time.monotonic()
+                    try:
+                        if await asyncio.to_thread(SupabaseStore.check_control_signal, run_token, "stop"):
+                            stop_event.set()
+                            task_coordinator.stop_requested = True
+                    except Exception:
+                        pass
                 if stop_event.is_set() or await _is_client_disconnected():
                     if not async_worker.done():
                         async_worker.cancel()
@@ -748,6 +821,10 @@ async def browser_agent_stream(incoming_call):
 
             loop_outcome = await async_worker
             extracted_text, is_healthy = manager_handle.extract_task_conclusion(loop_outcome)
+            if not is_healthy and "worker.log" in extracted_text:
+                worker_tail = _read_worker_log_tail(workspace_holder.get("path"))
+                if worker_tail:
+                    extracted_text = f"{extracted_text}\n\nWorker log:\n```\n{worker_tail}\n```"
 
             try:
                 TaskHistoryDatabase.record_task(goal_directive, is_healthy)
@@ -794,8 +871,27 @@ async def browser_agent_stream(incoming_call):
                     if fault_diagnostic:
                         yield f"data: {json.dumps({'type': 'api_limit', 'is_api_limit': True, 'api_name': fault_diagnostic['provider_title'], 'limit_type': fault_diagnostic['category'], 'text': str(caught_fault)})}\n\n"
                     else:
-                        yield f"data: {json.dumps({'type': 'error', 'text': str(caught_fault)})}\n\n"
+                        err_text = str(caught_fault)
+                        if "worker.log" in err_text:
+                            worker_tail = _read_worker_log_tail(workspace_holder.get("path"))
+                            if worker_tail:
+                                err_text = f"{err_text}\n\nWorker log:\n{worker_tail}"
+                        yield f"data: {json.dumps({'type': 'error', 'text': err_text})}\n\n"
         finally:
+            if is_serverless_environment() and browser_mode == "cloud":
+                try:
+                    await asyncio.wait_for(manager_handle.terminate_session(), timeout=5.0)
+                except Exception:
+                    pass
+            if run_token and is_serverless_environment() and SupabaseStore.is_configured():
+                try:
+                    await asyncio.to_thread(SupabaseStore.clear_control_signals, run_token)
+                except Exception:
+                    pass
+            if is_serverless_environment():
+                ws_path = workspace_holder.get("path")
+                if ws_path is not None and ws_path.name.startswith("web-agent-ws-"):
+                    shutil.rmtree(ws_path, ignore_errors=True)
             if getattr(task_coordinator, "run_id", run_id) == run_id:
                 coordinator.register_listener(None)
                 coordinator.reset()

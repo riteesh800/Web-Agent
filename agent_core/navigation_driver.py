@@ -118,6 +118,7 @@ class HumanVerificationCoordinator:
         self.active_gate: Optional[asyncio.Event] = None
         self.is_waiting: bool = False
         self.last_reason: str = ""
+        self.run_token: Optional[str] = None
         self._listener: Optional[Callable[[Dict[str, Any]], None]] = None
 
     @classmethod
@@ -128,6 +129,35 @@ class HumanVerificationCoordinator:
 
     def register_listener(self, listener: Optional[Callable[[Dict[str, Any]], None]]):
         self._listener = listener
+
+    def set_run_token(self, run_token: Optional[str]) -> None:
+        self.run_token = (run_token or "").strip() or None
+
+    async def _wait_for_gate_or_remote_signal(self) -> None:
+        assert self.active_gate is not None
+        if not (self.run_token and is_serverless_environment()):
+            await self.active_gate.wait()
+            return
+        from core_config.supabase_store import SupabaseStore
+        if not SupabaseStore.is_configured():
+            await self.active_gate.wait()
+            return
+        while not self.active_gate.is_set():
+            try:
+                await asyncio.wait_for(self.active_gate.wait(), timeout=1.2)
+                return
+            except asyncio.TimeoutError:
+                try:
+                    signaled = await asyncio.to_thread(
+                        SupabaseStore.check_control_signal,
+                        self.run_token,
+                        "resume_verification",
+                    )
+                    if signaled:
+                        self.resolve_verification()
+                        return
+                except Exception:
+                    pass
 
     async def pause_for_verification(self, reason: str = "CAPTCHA or security challenge detected on page") -> str:
         self.is_waiting = True
@@ -144,7 +174,7 @@ class HumanVerificationCoordinator:
                 pass
 
         try:
-            await self.active_gate.wait()
+            await self._wait_for_gate_or_remote_signal()
             return "Human verification confirmed by user. Re-inspect the page DOM and proceed with the browsing directive."
         finally:
             self.is_waiting = False
@@ -170,6 +200,7 @@ class HumanVerificationCoordinator:
         self.is_waiting = False
         self.active_gate = None
         self.last_reason = ""
+        self.run_token = None
 
 
 class TaskExecutionCoordinator:
@@ -1320,7 +1351,7 @@ class BrowserSessionManager:
             )
         ):
             if target_kind == "cloud":
-                self.active_session = Browser(use_cloud=True, keep_alive=True)
+                self.active_session = Browser(use_cloud=True, live_view=False, keep_alive=True)
             elif target_kind == "cdp":
                 assert expected_cdp_url is not None
                 self.active_session = Browser(cdp_url=expected_cdp_url, keep_alive=True)
@@ -1336,7 +1367,7 @@ class BrowserSessionManager:
                         browser_exe = find_browser_executable(None)
                     except RuntimeError:
                         if os.getenv("BROWSER_USE_API_KEY", "").strip():
-                            self.active_session = Browser(use_cloud=True, keep_alive=True)
+                            self.active_session = Browser(use_cloud=True, live_view=False, keep_alive=True)
                             self.active_mode = "cloud"
                             self.active_browser_id = "cloud"
                             return self.active_session

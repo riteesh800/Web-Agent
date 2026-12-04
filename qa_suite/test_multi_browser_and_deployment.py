@@ -231,12 +231,20 @@ class TestMultiBrowserAndDeployment(unittest.TestCase):
             self.assertEqual(sse_resp.status_code, 200)
             self.assertIn("Vercel cloud", sse_resp.text)
 
-        # Verify api/index.py exports a working ASGI app
-        from api.index import app as vercel_app
-        vercel_client = TestClient(vercel_app)
-        root_resp = vercel_client.get("/")
-        self.assertEqual(root_resp.status_code, 200)
-        self.assertIn("<title>Web Agent", root_resp.text)
+        # Verify api/index.py exports a working ASGI app without leaking VERCEL=1 to later tests
+        had_vercel = "VERCEL" in os.environ
+        prev_vercel = os.environ.get("VERCEL")
+        try:
+            from api.index import app as vercel_app
+            vercel_client = TestClient(vercel_app)
+            root_resp = vercel_client.get("/")
+            self.assertEqual(root_resp.status_code, 200)
+            self.assertIn("<title>Web Agent", root_resp.text)
+        finally:
+            if had_vercel and prev_vercel is not None:
+                os.environ["VERCEL"] = prev_vercel
+            else:
+                os.environ.pop("VERCEL", None)
 
     def test_supabase_store_and_history_delegation(self):
         captured_calls = []
@@ -311,6 +319,7 @@ class TestMultiBrowserAndDeployment(unittest.TestCase):
             self.assertTrue(bh_paths.config_dir().exists())
             self.assertTrue(bh_paths.runtime_dir().exists())
             self.assertTrue(bh_paths.tmp_dir().exists())
+            self.assertIn(str(Path(suite_directory).resolve()), os.environ.get("PYTHONPATH", ""))
 
         sent_headers = []
 
@@ -378,12 +387,14 @@ function createEl(id) {
 const elements = {};
 for (const id of [
     'unsupportedBrowserBanner', 'unsupportedBrowserTitle', 'unsupportedBrowserMessage',
+    'unsupportedBrowserModal', 'unsupportedModalTitle', 'unsupportedModalMessage', 'btnCopySiteForBrowser',
+    'cloudPermissionsModal', 'permPopupBadge', 'permNotifyBadge', 'permClipboardBadge', 'cloudPermsFeedbackBox', 'btnAllowCloudPerms',
     'navBrowserBadge', 'browserIdentityPill', 'browserIdentityDot', 'browserIdentityText',
     'composerBrowserHint', 'useOpenBrowserLabel', 'useOpenBrowserCheckbox', 'backgroundModeCheckbox',
     'openBrowserSetupNotice', 'openBrowserTitleText', 'openBrowserStatusBadge',
+    'btnOpenLiveTab', 'btnOpenCloudPerms', 'btnRecheckBrowserStatus', 'cloudReadyNote',
     'btnCopyEdgeInspect', 'btnOpenBrowserInspect', 'openBrowserInstructions',
     'permissionWarningLead', 'permissionStepsList', 'inspectUrlCode',
-    'cloudBridgeWarningBox', 'localBridgeUrlInput', 'btnSwitchCloudBrowser',
     'taskDirectiveInputBox', 'startExecutionButton', 'stopExecutionButton',
     'liveTerminalCard', 'summaryDisplayCard', 'summaryContentContainer', 'summaryStatusHeading',
     'humanVerificationCard', 'logsDisplaySection', 'taskHistoryContainer', 'taskHistoryList',
@@ -401,19 +412,36 @@ class MockEventSource {
 let currentUA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36';
 let currentBrave = false;
 let domReadyCb = null;
+const openedTabs = [];
+const mockStorage = {};
 
 const sandbox = {
-    console, JSON, encodeURIComponent, setTimeout, clearTimeout, Promise,
+    console, JSON, encodeURIComponent, setTimeout, clearTimeout, Promise, Math, Date,
     AbortController: global.AbortController,
     alert(m) { throw new Error(m); },
     marked: { parse: (t) => t },
     EventSource: MockEventSource,
+    localStorage: {
+        getItem: (k) => (k in mockStorage ? mockStorage[k] : null),
+        setItem: (k, v) => { mockStorage[k] = String(v); },
+    },
     navigator: {
         get userAgent() { return currentUA; },
         brave: { isBrave: async () => currentBrave },
     },
     window: {
-        location: { hostname: '127.0.0.1', protocol: 'http:' },
+        location: { hostname: '127.0.0.1', protocol: 'http:', href: 'http://127.0.0.1:5000/' },
+        open(url, target) {
+            const tab = {
+                closed: false,
+                location: { href: url },
+                focus() {},
+                close() { this.closed = true; },
+                document: { open() {}, write() {}, close() {} },
+            };
+            openedTabs.push({ url, target, tab });
+            return tab;
+        },
         addEventListener() {},
     },
     fetch: async (url) => {
@@ -476,33 +504,51 @@ vm.runInNewContext(source, sandbox);
     assert.ok(elements.permissionStepsList.innerHTML.includes('brave://inspect/#remote-debugging'));
     currentBrave = false;
 
-    // 4. Unsupported Firefox blocks browser workflow and displays friendly banner
+    // 4. Unsupported Firefox blocks browser workflow, displays banner AND popup modal
     currentUA = 'Mozilla/5.0 (Windows NT 10.0; rv:136.0) Gecko/20100101 Firefox/136.0';
     await sandbox.detectClientBrowserAsync();
     assert.strictEqual(elements.unsupportedBrowserBanner.style.display, 'flex');
+    assert.strictEqual(elements.unsupportedBrowserModal.style.display, 'block');
     assert.ok(elements.unsupportedBrowserMessage.innerHTML.includes('Mozilla Firefox'));
+    assert.ok(elements.unsupportedModalMessage.innerHTML.includes('Mozilla Firefox'));
     assert.strictEqual(elements.startExecutionButton.disabled, true);
     sandbox.triggerBrowserWorkflow();
     assert.strictEqual(streams.length, 1);
 
-    // 5. Remote Vercel hosting probes Local Connector (127.0.0.1:5000) and routes /api/run there
+    // 5. Remote Vercel hosting runs zero-setup Cloud Browser mode & opens Live Tab in front of user
     currentUA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36';
-    sandbox.window.location.hostname = 'web-agent.vercel.app';
+    sandbox.window.location.hostname = 'web-agent-five.vercel.app';
     sandbox.window.location.protocol = 'https:';
+    sandbox.window.location.href = 'https://web-agent-five.vercel.app/';
     sandbox.fetch = async (url) => {
-        if (url.startsWith('http://127.0.0.1:5000/api/browser-status')) {
-            return { ok: true, json: async () => ({ ready: true, supported: true, browsers: ['Google Chrome'] }) };
+        if (url.startsWith('/api/browser-status')) {
+            return { ok: true, json: async () => ({ ready: false, supported: true, cloud_browser_available: true, is_serverless: true }) };
         }
         return { ok: true, json: async () => ({ history: [] }) };
     };
     await sandbox.detectClientBrowserAsync();
+    assert.strictEqual(elements.unsupportedBrowserModal.style.display, 'none');
     await sandbox.refreshOpenBrowserStatus();
-    assert.strictEqual(elements.cloudBridgeWarningBox.style.display, 'none');
-    assert.ok(elements.openBrowserStatusBadge.textContent.includes('Ready: Google Chrome'));
+    sandbox.maybeShowFirstTimeCloudPermissions();
+    assert.strictEqual(elements.cloudPermissionsModal.style.display, 'block');
+    await sandbox.requestCloudBrowserPermissions();
+    assert.strictEqual(elements.permPopupBadge.textContent, 'Allowed');
+    assert.ok(elements.openBrowserStatusBadge.textContent.includes('Cloud Ready'));
+    assert.strictEqual(elements.openBrowserInstructions.style.display, 'none');
+
     elements.taskDirectiveInputBox.value = 'Check weather';
     sandbox.triggerBrowserWorkflow();
     assert.strictEqual(streams.length, 2);
-    assert.ok(streams[1].url.startsWith('http://127.0.0.1:5000/api/run?'));
+    assert.ok(streams[1].url.startsWith('/api/run?'));
+    assert.ok(streams[1].url.includes('browser_mode=cloud'));
+    assert.ok(streams[1].url.includes('run_token='));
+    assert.ok(openedTabs.some((t) => t.target === 'web_agent_live_tab'));
+
+    // Live view SSE event navigates the opened new tab directly to live_url
+    streams[1].onmessage({ data: JSON.stringify({ type: 'live_view', url: 'https://live.browser-use.com/session-123', text: 'Live ready' }) });
+    const liveTab = openedTabs.find((t) => t.target === 'web_agent_live_tab').tab;
+    assert.strictEqual(liveTab.location.href, 'https://live.browser-use.com/session-123');
+    assert.strictEqual(elements.btnOpenLiveTab.style.display, 'inline-flex');
 
     console.log('FRONTEND_MULTI_BROWSER_OK');
 })().catch((err) => { console.error(err); process.exit(1); });
@@ -510,6 +556,59 @@ vm.runInNewContext(source, sandbox);
         proc = subprocess.run([node_bin, "-e", node_harness, script_path], capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, f"Frontend multi-browser verification failed:\n{proc.stdout}\n{proc.stderr}")
         self.assertIn("FRONTEND_MULTI_BROWSER_OK", proc.stdout)
+
+    def test_serverless_cloud_live_view_and_control_signals(self):
+        captured = []
+
+        class FakeResponse:
+            def __init__(self, payload):
+                self._payload = payload
+                self.content = json.dumps(payload).encode("utf-8") if payload is not None else b""
+
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return self._payload
+
+        class FakeHttpxClient:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def request(self, method, url, params=None, json=None, headers=None):
+                captured.append((method, url, params, json))
+                if method == "GET" and params and "run_key" in params:
+                    return FakeResponse([{"run_key": params["run_key"].replace("eq.", "")}])
+                return FakeResponse([])
+
+        with (
+            patch.dict(os.environ, {"VERCEL": "1", "SUPABASE_URL": "https://demo.supabase.co", "SUPABASE_SERVICE_ROLE_KEY": "sb_secret"}),
+            patch("core_config.supabase_store.httpx.Client", FakeHttpxClient),
+        ):
+            SupabaseStore.publish_control_signal("tok_abc", "stop")
+            self.assertTrue(SupabaseStore.check_control_signal("tok_abc", "stop"))
+            SupabaseStore.clear_control_signals("tok_abc")
+            self.assertTrue(any(c[0] == "POST" and c[3]["run_key"] == "__ctrl__tok_abc__stop" for c in captured))
+            self.assertTrue(any(c[0] == "DELETE" and "__ctrl__tok_abc__*" in str(c[2]) for c in captured))
+
+            client = TestClient(build_server_app())
+            resp = client.post("/api/stop", json={"run_token": "tok_abc"})
+            self.assertEqual(resp.status_code, 200)
+            self.assertTrue(resp.json()["success"])
+
+            resp_v = client.post("/api/resume-verification", json={"run_token": "tok_abc"})
+            self.assertEqual(resp_v.status_code, 200)
+            self.assertTrue(resp_v.json()["success"])
+
+            resp_m = client.post("/api/continue-missing-info", json={"run_token": "tok_abc"})
+            self.assertEqual(resp_m.status_code, 200)
+            self.assertTrue(resp_m.json()["success"])
 
 
 if __name__ == "__main__":

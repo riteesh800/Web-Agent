@@ -32,10 +32,33 @@ def _is_writable_dir(target: Path) -> bool:
         return False
 
 
+def _ensure_pythonpath_from_sys_path() -> None:
+    """Propagate runtime sys.path package directories into PYTHONPATH for child -P REPL workers."""
+    project_root = str(Path(__file__).resolve().parent.parent)
+    raw_existing = [p for p in (os.environ.get("PYTHONPATH") or "").split(os.pathsep) if p]
+    candidates = [project_root, *raw_existing, *[p for p in sys.path if p]]
+    resolved_dirs: list[str] = []
+    seen: set[str] = set()
+    for entry in candidates:
+        try:
+            norm = os.path.abspath(entry)
+        except OSError:
+            continue
+        if norm in seen:
+            continue
+        if os.path.isdir(norm):
+            seen.add(norm)
+            resolved_dirs.append(norm)
+    if resolved_dirs:
+        os.environ["PYTHONPATH"] = os.pathsep.join(resolved_dirs)
+
+
 def configure_serverless_runtime_dirs() -> Optional[Path]:
     """Ensure browser-use / browser-harness use a private writable /tmp directory on serverless read-only hosts."""
     if not is_serverless_environment() and _is_writable_dir(Path.home()):
         return None
+
+    _ensure_pythonpath_from_sys_path()
 
     uid_suffix = f"-{os.getuid()}" if hasattr(os, "getuid") else ""
     runtime_root = _ensure_private_dir(Path(tempfile.gettempdir()) / f"web-agent-runtime{uid_suffix}")

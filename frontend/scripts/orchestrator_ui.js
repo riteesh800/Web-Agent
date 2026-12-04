@@ -5,10 +5,13 @@ let activeLiveStreamConnection = null;
 let isTaskRunning = false;
 let isStoppingTask = false;
 let activeExecutionBaseUrl = '';
-let localBridgeUrl = 'http://127.0.0.1:5000';
-let localBridgeConnected = false;
-let cloudBrowserAvailable = false;
-let useCloudBrowserSelected = false;
+let activeRunToken = '';
+let activeLiveBrowserTab = null;
+let activeLiveViewUrl = '';
+let cloudBrowserAvailable = true;
+let unsupportedModalDismissed = false;
+let cloudPermissionsPromptShown = false;
+let cloudPermPopupGranted = false;
 let attachedDocumentState = {
     hasDocument: false,
     docId: null,
@@ -140,26 +143,281 @@ function isRemoteHosted() {
     return host !== '127.0.0.1' && host !== 'localhost' && host !== '::1' && host !== '[::1]';
 }
 
-function loadSavedBridgeUrl() {
+function getBrowserApiBaseUrl() {
+    return '';
+}
+
+function safeStorageGet(key) {
     try {
-        if (typeof localStorage !== 'undefined') {
-            const saved = localStorage.getItem('web_agent_bridge_url');
-            if (saved && /^https?:\/\//i.test(saved.trim())) {
-                localBridgeUrl = saved.trim().replace(/\/+$/, '');
-            }
+        if (typeof localStorage !== 'undefined' && localStorage.getItem) {
+            return localStorage.getItem(key);
         }
     } catch (err) {
-        // Ignore storage restrictions
+        // Ignore storage errors
     }
-    const bridgeInput = document.getElementById('localBridgeUrlInput');
-    if (bridgeInput && bridgeInput.value !== localBridgeUrl) {
-        bridgeInput.value = localBridgeUrl;
+    return null;
+}
+
+function safeStorageSet(key, value) {
+    try {
+        if (typeof localStorage !== 'undefined' && localStorage.setItem) {
+            localStorage.setItem(key, value);
+        }
+    } catch (err) {
+        // Ignore storage errors
     }
 }
 
-function getBrowserApiBaseUrl() {
-    if (!isRemoteHosted()) return '';
-    return localBridgeConnected ? localBridgeUrl : '';
+function openUnsupportedBrowserModal(browser) {
+    const modal = document.getElementById('unsupportedBrowserModal');
+    const title = document.getElementById('unsupportedModalTitle');
+    const msg = document.getElementById('unsupportedModalMessage');
+    if (!modal || unsupportedModalDismissed) return;
+    if (title) {
+        title.textContent = `Switch to Chrome or Edge`;
+    }
+    if (msg && browser) {
+        msg.innerHTML = browser.isMobile
+            ? `Mobile browsers (<strong>${escapeHtml(browser.name)}</strong>) are not supported. Open this link in <strong>Google Chrome</strong>, <strong>Microsoft Edge</strong>, or <strong>Brave</strong> on desktop.`
+            : `<strong>${escapeHtml(browser.name)}</strong> is not supported. Please open this link in <strong>Google Chrome</strong>, <strong>Microsoft Edge</strong>, or <strong>Brave</strong>.`;
+    }
+    modal.style.display = 'block';
+}
+
+function closeUnsupportedBrowserModal() {
+    unsupportedModalDismissed = true;
+    const modal = document.getElementById('unsupportedBrowserModal');
+    if (modal) modal.style.display = 'none';
+}
+
+function dismissUnsupportedModalToChat() {
+    closeUnsupportedBrowserModal();
+    switchApplicationView('chat');
+}
+
+async function copyCurrentSiteUrl() {
+    const url = (typeof window !== 'undefined' && window.location && window.location.href)
+        ? window.location.href
+        : 'https://web-agent-five.vercel.app/';
+    const copied = await copyTextToClipboard(url);
+    const btn = document.getElementById('btnCopySiteForBrowser');
+    if (btn) {
+        btn.innerHTML = `<span>${copied ? 'Copied! Paste in Chrome / Edge' : 'Copy Link Failed'}</span>`;
+        setTimeout(() => {
+            btn.innerHTML = '<span>Copy Page Link</span>';
+        }, 3000);
+    }
+    showUiToast(copied ? 'Link copied — open it in Chrome, Edge, or Brave.' : 'Copy failed — copy the URL from the address bar.', copied ? 'success' : 'warn');
+}
+
+function setPermBadgeState(badgeId, state, labelText) {
+    const el = document.getElementById(badgeId);
+    if (!el) return;
+    el.className = `perm-status-pill perm-${state}`;
+    el.textContent = labelText;
+}
+
+async function syncCloudPermissionBadges() {
+    const popupGranted = cloudPermPopupGranted || safeStorageGet('web_agent_popup_granted') === '1';
+    if (popupGranted) {
+        setPermBadgeState('permPopupBadge', 'allowed', 'Allowed');
+    } else {
+        setPermBadgeState('permPopupBadge', 'pending', 'Click Allow');
+    }
+
+    if (typeof Notification !== 'undefined') {
+        if (Notification.permission === 'granted') {
+            setPermBadgeState('permNotifyBadge', 'allowed', 'Allowed');
+        } else if (Notification.permission === 'denied') {
+            setPermBadgeState('permNotifyBadge', 'blocked', 'Blocked');
+        } else {
+            setPermBadgeState('permNotifyBadge', 'pending', 'Ask Browser');
+        }
+    } else {
+        setPermBadgeState('permNotifyBadge', 'allowed', 'Optional');
+    }
+
+    try {
+        if (typeof navigator !== 'undefined' && navigator.permissions && navigator.permissions.query) {
+            const clipStatus = await navigator.permissions.query({ name: 'clipboard-write' });
+            if (clipStatus && clipStatus.state === 'granted') {
+                setPermBadgeState('permClipboardBadge', 'allowed', 'Allowed');
+            } else if (clipStatus && clipStatus.state === 'denied') {
+                setPermBadgeState('permClipboardBadge', 'blocked', 'Blocked');
+            } else {
+                setPermBadgeState('permClipboardBadge', 'pending', 'Prompt');
+            }
+            return;
+        }
+    } catch (err) {
+        // Some Chromium versions don't expose clipboard-write in permissions.query
+    }
+    setPermBadgeState('permClipboardBadge', 'allowed', 'Ready');
+}
+
+function openCloudPermissionsModal() {
+    const modal = document.getElementById('cloudPermissionsModal');
+    const feedback = document.getElementById('cloudPermsFeedbackBox');
+    if (feedback) {
+        feedback.style.display = 'none';
+        feedback.textContent = '';
+    }
+    syncCloudPermissionBadges();
+    if (modal) modal.style.display = 'block';
+}
+
+function closeCloudPermissionsModal(markAck = false) {
+    if (markAck) {
+        safeStorageSet('web_agent_cloud_perms_v1', '1');
+    }
+    const modal = document.getElementById('cloudPermissionsModal');
+    if (modal) modal.style.display = 'none';
+}
+
+async function requestCloudBrowserPermissions() {
+    const feedback = document.getElementById('cloudPermsFeedbackBox');
+    const allowBtn = document.getElementById('btnAllowCloudPerms');
+    if (allowBtn) allowBtn.disabled = true;
+
+    let popupOk = cloudPermPopupGranted || safeStorageGet('web_agent_popup_granted') === '1';
+    if (!popupOk && typeof window !== 'undefined' && typeof window.open === 'function') {
+        try {
+            const testTab = window.open('about:blank', 'web_agent_perm_check', 'width=320,height=180');
+            if (testTab && !testTab.closed) {
+                popupOk = true;
+                cloudPermPopupGranted = true;
+                safeStorageSet('web_agent_popup_granted', '1');
+                try { testTab.close(); } catch (err) { /* ignore */ }
+            }
+        } catch (err) {
+            popupOk = false;
+        }
+    }
+
+    if (!popupOk) {
+        setPermBadgeState('permPopupBadge', 'blocked', 'Blocked');
+    } else {
+        setPermBadgeState('permPopupBadge', 'allowed', 'Allowed');
+    }
+
+    if (typeof Notification !== 'undefined' && Notification.requestPermission && Notification.permission === 'default') {
+        try {
+            await Notification.requestPermission();
+        } catch (err) {
+            // Ignore notification rejection
+        }
+    }
+
+    await syncCloudPermissionBadges();
+
+    if (allowBtn) allowBtn.disabled = false;
+
+    if (feedback) {
+        if (popupOk) {
+            feedback.className = 'api-feedback-msg api-feedback-success';
+            feedback.textContent = 'Browser permissions granted! You can now run tasks in a live new tab.';
+            feedback.style.display = 'block';
+            safeStorageSet('web_agent_cloud_perms_v1', '1');
+            setTimeout(() => {
+                closeCloudPermissionsModal(true);
+            }, 650);
+        } else {
+            feedback.className = 'api-feedback-msg api-feedback-error';
+            feedback.textContent = 'Pop-up was blocked. Click the pop-up blocked icon in your address bar, choose "Always allow pop-ups from this site", then click Allow Permissions again.';
+            feedback.style.display = 'block';
+        }
+    }
+}
+
+function maybeShowFirstTimeCloudPermissions() {
+    if (cloudPermissionsPromptShown || !isRemoteHosted()) return;
+    const browser = detectedClientBrowser || detectClientBrowserSync();
+    if (!browser || browser.isTestSandbox || !browser.supported) return;
+    if (safeStorageGet('web_agent_cloud_perms_v1') === '1') return;
+    cloudPermissionsPromptShown = true;
+    openCloudPermissionsModal();
+}
+
+function sendCloudBrowserNotification(title, body) {
+    try {
+        if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+            new Notification(title, { body });
+        }
+    } catch (err) {
+        // Ignore notification errors
+    }
+}
+
+function buildLiveLoadingHtml() {
+    return '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Web Agent — Live Browser</title>' +
+        '<style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#080a0f;color:#f1f5f9;font-family:Inter,system-ui,sans-serif;}' +
+        '.box{max-width:440px;text-align:center;padding:32px;border-radius:16px;background:#0e121b;border:1px solid rgba(255,255,255,0.12);}' +
+        '.spin{width:34px;height:34px;margin:0 auto 18px;border:3px solid rgba(56,189,248,0.2);border-top-color:#38bdf8;border-radius:50%;animation:s 0.9s linear infinite;}' +
+        '@keyframes s{to{transform:rotate(360deg);}}h2{margin:0 0 10px;font-size:18px;}p{margin:0;color:#94a3b8;font-size:14px;line-height:1.5;}</style></head>' +
+        '<body><div class="box"><div class="spin"></div><h2>Launching Cloud Browser Tab...</h2>' +
+        '<p>Please wait a few seconds while the AI agent starts your live browser session.</p></div></body></html>';
+}
+
+function openLiveBrowserPlaceholderTab() {
+    if (typeof window === 'undefined' || typeof window.open !== 'function') return null;
+    try {
+        const win = window.open('about:blank', 'web_agent_live_tab');
+        if (win && !win.closed) {
+            cloudPermPopupGranted = true;
+            safeStorageSet('web_agent_popup_granted', '1');
+            activeLiveBrowserTab = win;
+            try {
+                if (win.document && win.document.open) {
+                    win.document.open();
+                    win.document.write(buildLiveLoadingHtml());
+                    win.document.close();
+                }
+            } catch (docErr) {
+                // Ignore cross-origin document write if reusing an active live tab
+            }
+            return win;
+        }
+    } catch (err) {
+        // Blocked by popup blocker
+    }
+    return null;
+}
+
+function navigateLiveBrowserTab(liveUrl) {
+    if (!liveUrl) return;
+    activeLiveViewUrl = liveUrl;
+    const liveBtn = document.getElementById('btnOpenLiveTab');
+    if (liveBtn) liveBtn.style.display = 'inline-flex';
+    if (activeLiveBrowserTab && !activeLiveBrowserTab.closed) {
+        try {
+            activeLiveBrowserTab.location.href = liveUrl;
+            if (typeof activeLiveBrowserTab.focus === 'function') {
+                activeLiveBrowserTab.focus();
+            }
+            return;
+        } catch (err) {
+            // Fall through to window.open
+        }
+    }
+    if (typeof window !== 'undefined' && typeof window.open === 'function') {
+        try {
+            const win = window.open(liveUrl, 'web_agent_live_tab');
+            if (win) {
+                activeLiveBrowserTab = win;
+                if (typeof win.focus === 'function') win.focus();
+            }
+        } catch (err) {
+            // User can click Open Live Tab button
+        }
+    }
+}
+
+function focusOrOpenLiveTab() {
+    if (!activeLiveViewUrl) {
+        showUiToast('Run a task first to open a live browser tab.', 'warn');
+        return;
+    }
+    navigateLiveBrowserTab(activeLiveViewUrl);
 }
 
 function applyClientBrowserUi() {
@@ -200,6 +458,9 @@ function applyClientBrowserUi() {
                 : `<strong>${escapeHtml(browser.name)}</strong> is not supported. Use <strong>Chrome</strong>, <strong>Edge</strong>, or <strong>Brave</strong>.`;
         }
         if (openBrowserCheckbox) {
+            if (openBrowserCheckbox.checked && openBrowserCheckbox.dataset) {
+                openBrowserCheckbox.dataset.restoreChecked = '1';
+            }
             openBrowserCheckbox.checked = false;
             openBrowserCheckbox.disabled = true;
         }
@@ -209,29 +470,49 @@ function applyClientBrowserUi() {
         }
         const noticeBox = document.getElementById('openBrowserSetupNotice');
         if (noticeBox) noticeBox.style.display = 'none';
+        openUnsupportedBrowserModal(browser);
         return;
     }
 
+    const unsupportedModal = document.getElementById('unsupportedBrowserModal');
+    if (unsupportedModal) unsupportedModal.style.display = 'none';
     if (unsupportedBanner) unsupportedBanner.style.display = 'none';
-    if (openBrowserCheckbox) openBrowserCheckbox.disabled = false;
+    if (openBrowserCheckbox) {
+        openBrowserCheckbox.disabled = false;
+        if (openBrowserCheckbox.dataset && openBrowserCheckbox.dataset.restoreChecked === '1') {
+            openBrowserCheckbox.checked = true;
+            delete openBrowserCheckbox.dataset.restoreChecked;
+        }
+    }
     if (startBtn && !isTaskRunning) {
         startBtn.disabled = false;
         startBtn.title = 'Start browser task';
     }
 
-    if (navBadge) navBadge.textContent = browser.shortName;
+    const remoteHosted = isRemoteHosted();
+    const cloudNote = document.getElementById('cloudReadyNote');
+    const permsBtn = document.getElementById('btnOpenCloudPerms');
+    const recheckBtn = document.getElementById('btnRecheckBrowserStatus');
+    const instructions = document.getElementById('openBrowserInstructions');
+
+    if (navBadge) navBadge.textContent = remoteHosted ? `${browser.shortName} · Cloud` : browser.shortName;
     if (identityPill) identityPill.className = 'pill pill-edge';
     if (identityDot) identityDot.className = 'status-dot dot-sky';
-    if (identityText) identityText.textContent = browser.name;
+    if (identityText) identityText.textContent = remoteHosted ? `${browser.name} (Cloud)` : browser.name;
     if (composerHint) {
         composerHint.textContent = '';
     }
     if (openBrowserLabel) {
-        openBrowserLabel.textContent = `Use Open ${browser.name}`;
+        openBrowserLabel.textContent = remoteHosted ? 'Open Live Browser Tab' : `Use Open ${browser.name}`;
     }
     if (noticeTitleText) {
-        noticeTitleText.textContent = `${browser.name} Setup`;
+        noticeTitleText.textContent = remoteHosted ? `Cloud Browser · ${browser.name}` : `${browser.name} Setup`;
     }
+    if (cloudNote) cloudNote.style.display = remoteHosted ? 'block' : 'none';
+    if (permsBtn) permsBtn.style.display = remoteHosted ? 'inline-flex' : 'none';
+    if (recheckBtn) recheckBtn.style.display = remoteHosted ? 'none' : 'inline-flex';
+    if (instructions && remoteHosted) instructions.style.display = 'none';
+
     if (copyBtn && !copyBtn.textContent.startsWith('Copied!')) {
         copyBtn.textContent = 'Copy Link';
     }
@@ -681,10 +962,6 @@ function onOpenBrowserModeChanged() {
     const noticeBox = document.getElementById('openBrowserSetupNotice');
     const useOpen = Boolean(openBrowserCheckbox && openBrowserCheckbox.checked);
 
-    if (useOpen) {
-        useCloudBrowserSelected = false;
-    }
-
     if (backgroundCheckbox) {
         if (useOpen) {
             backgroundCheckbox.dataset.prevChecked = backgroundCheckbox.checked ? '1' : '0';
@@ -700,25 +977,12 @@ function onOpenBrowserModeChanged() {
 
     if (noticeBox) {
         const supported = detectedClientBrowser.isTestSandbox || detectedClientBrowser.supported;
-        noticeBox.style.display = (useOpen && supported) ? 'flex' : 'none';
+        noticeBox.style.display = (supported && (useOpen || isRemoteHosted())) ? 'flex' : 'none';
     }
 
-    if (useOpen && (detectedClientBrowser.isTestSandbox || detectedClientBrowser.supported)) {
+    if ((useOpen || isRemoteHosted()) && (detectedClientBrowser.isTestSandbox || detectedClientBrowser.supported)) {
         refreshOpenBrowserStatus();
     }
-}
-
-async function fetchWithTimeout(url, opts = {}, timeoutMs = 2500) {
-    if (typeof AbortController !== 'undefined') {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), timeoutMs);
-        try {
-            return await fetch(url, { ...opts, signal: controller.signal });
-        } finally {
-            clearTimeout(timer);
-        }
-    }
-    return await fetch(url, opts);
 }
 
 async function refreshOpenBrowserStatus() {
@@ -726,8 +990,9 @@ async function refreshOpenBrowserStatus() {
     const copyBtn = document.getElementById('btnCopyEdgeInspect');
     const openInspectBtn = document.getElementById('btnOpenBrowserInspect');
     const instructions = document.getElementById('openBrowserInstructions');
-    const bridgeBox = document.getElementById('cloudBridgeWarningBox');
-    const cloudBtn = document.getElementById('btnSwitchCloudBrowser');
+    const cloudNote = document.getElementById('cloudReadyNote');
+    const permsBtn = document.getElementById('btnOpenCloudPerms');
+    const liveTabBtn = document.getElementById('btnOpenLiveTab');
     if (!badge) return;
 
     const browser = detectedClientBrowser || detectClientBrowserSync();
@@ -736,24 +1001,9 @@ async function refreshOpenBrowserStatus() {
     const querySuffix = browser.id ? `?browser=${encodeURIComponent(browser.id)}` : '';
 
     badge.className = 'open-browser-status-badge status-pending';
-    badge.textContent = `Checking ${browserLabel}...`;
+    badge.textContent = isRemoteHosted() ? 'Checking Cloud Browser...' : `Checking ${browserLabel}...`;
 
     if (isRemoteHosted()) {
-        loadSavedBridgeUrl();
-        try {
-            const bridgeRes = await fetchWithTimeout(`${localBridgeUrl}/api/browser-status${querySuffix}`, {}, 2500);
-            if (bridgeRes.ok) {
-                localBridgeConnected = true;
-                const status = await bridgeRes.json();
-                if (bridgeBox) bridgeBox.style.display = 'none';
-                renderBrowserStatusResult(status, browserLabel, inspectUrl, badge, copyBtn, openInspectBtn, instructions, true);
-                return;
-            }
-        } catch (bridgeErr) {
-            localBridgeConnected = false;
-        }
-
-        // Check same-origin server status to learn whether Cloud Browser fallback is available
         try {
             const serverRes = await fetch(`/api/browser-status${querySuffix}`);
             if (serverRes.ok) {
@@ -764,17 +1014,25 @@ async function refreshOpenBrowserStatus() {
             cloudBrowserAvailable = false;
         }
 
-        if (bridgeBox) bridgeBox.style.display = 'flex';
-        if (cloudBtn) cloudBtn.style.display = cloudBrowserAvailable ? 'inline-flex' : 'none';
+        if (copyBtn) copyBtn.style.display = 'none';
         if (openInspectBtn) openInspectBtn.style.display = 'none';
-        if (copyBtn) copyBtn.style.display = 'inline-flex';
-        if (instructions) instructions.style.display = 'block';
-        badge.className = 'open-browser-status-badge status-warn';
-        badge.textContent = `Local Connector Needed (${browserLabel})`;
+        if (instructions) instructions.style.display = 'none';
+        if (cloudNote) cloudNote.style.display = 'block';
+        if (permsBtn) permsBtn.style.display = 'inline-flex';
+        if (liveTabBtn) liveTabBtn.style.display = activeLiveViewUrl ? 'inline-flex' : 'none';
+
+        if (cloudBrowserAvailable) {
+            badge.className = 'open-browser-status-badge status-ready';
+            badge.textContent = 'Cloud Ready · Live New Tab';
+        } else {
+            badge.className = 'open-browser-status-badge status-warn';
+            badge.textContent = 'Cloud Browser Key Required on Server';
+        }
         return;
     }
 
-    if (bridgeBox) bridgeBox.style.display = 'none';
+    if (cloudNote) cloudNote.style.display = 'none';
+    if (permsBtn) permsBtn.style.display = 'none';
     try {
         const res = await fetch(`/api/browser-status${querySuffix}`);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -1189,6 +1447,7 @@ function triggerBrowserWorkflow() {
             `We currently do not allow ${getActiveBrowserLabel()}. Please switch to Google Chrome, Microsoft Edge, or Brave.`,
             'warn'
         );
+        openUnsupportedBrowserModal(detectedClientBrowser);
         const banner = document.getElementById('unsupportedBrowserBanner');
         if (banner && banner.scrollIntoView) banner.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
         return;
@@ -1210,18 +1469,16 @@ function triggerBrowserWorkflow() {
     const remoteHost = isRemoteHosted();
     const browserApiBase = getBrowserApiBaseUrl();
 
-    if (remoteHost && useOpenBrowser && !localBridgeConnected) {
-        showUiToast(
-            `Start the Local Browser Connector (python bootstrap.py) on your laptop first so this cloud page can open a tab in ${getActiveBrowserLabel()}.`,
-            'warn'
-        );
-        const bridgeBox = document.getElementById('cloudBridgeWarningBox');
-        if (bridgeBox) {
-            bridgeBox.style.display = 'flex';
-            if (bridgeBox.scrollIntoView) bridgeBox.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    activeRunToken = `run_${Math.random().toString(36).slice(2, 10)}_${Date.now()}`;
+    activeLiveViewUrl = '';
+    const liveTabBtn = document.getElementById('btnOpenLiveTab');
+    if (liveTabBtn) liveTabBtn.style.display = 'none';
+
+    if (remoteHost && useOpenBrowser && !isBackground) {
+        const openedTab = openLiveBrowserPlaceholderTab();
+        if (!openedTab && typeof window !== 'undefined' && typeof window.open === 'function') {
+            showUiToast('Pop-up blocked — allow pop-ups or click "Open Live Tab" once ready.', 'warn');
         }
-        refreshOpenBrowserStatus();
-        return;
     }
 
     const triggerTaskButton = document.getElementById('startExecutionButton');
@@ -1299,8 +1556,8 @@ function triggerBrowserWorkflow() {
         refreshHistoryAfterOutcome();
     };
 
-    const modeValue = useOpenBrowser ? 'attached' : (useCloudBrowserSelected ? 'cloud' : 'isolated');
-    let connectionUrl = `${browserApiBase}/api/run?task=${encodeURIComponent(directiveQuery)}&background_mode=${effectiveBackground}&headless=${effectiveBackground}&browser_mode=${modeValue}&use_document=${useDocument}`;
+    const modeValue = remoteHost ? 'cloud' : (useOpenBrowser ? 'attached' : 'isolated');
+    let connectionUrl = `${browserApiBase}/api/run?task=${encodeURIComponent(directiveQuery)}&background_mode=${effectiveBackground}&headless=${effectiveBackground}&browser_mode=${modeValue}&use_document=${useDocument}&run_token=${encodeURIComponent(activeRunToken)}`;
     if (detectedClientBrowser && detectedClientBrowser.id) {
         connectionUrl += `&browser=${encodeURIComponent(detectedClientBrowser.id)}`;
     }
@@ -1323,6 +1580,13 @@ function triggerBrowserWorkflow() {
                 const activeBrowserName = getActiveBrowserLabel();
                 if (receivedPacket.type === 'status') {
                     appendLogItem(receivedPacket.text || '', 'entry-status');
+                } else if (receivedPacket.type === 'live_view') {
+                    if (receivedPacket.text) {
+                        appendLogItem(receivedPacket.text, 'entry-status');
+                    }
+                    if (receivedPacket.url) {
+                        navigateLiveBrowserTab(receivedPacket.url);
+                    }
                 } else if (receivedPacket.type === 'model_status') {
                     updateActiveModelDisplay(receivedPacket);
                     if (receivedPacket.text) {
@@ -1353,6 +1617,7 @@ function triggerBrowserWorkflow() {
                         confirmBtn.innerHTML = `${SVG_ICONS.check}<span>Done</span>`;
                     }
                     appendLogItem(`[Verification Required] ${receivedPacket.reason || `Human verification required in ${activeBrowserName}.`}`, 'entry-warn');
+                    sendCloudBrowserNotification('Web Agent — Verification Required', receivedPacket.reason || 'Complete verification in the live browser tab and click Done.');
                 } else if (receivedPacket.type === 'verification_completed') {
                     const card = document.getElementById('humanVerificationCard');
                     if (card) {
@@ -1393,6 +1658,7 @@ function triggerBrowserWorkflow() {
                         `[Missing Info] ${fieldPrefix}I don't know this information. Please enter it there and press Continue — I will continue my work.`,
                         'entry-warn'
                     );
+                    sendCloudBrowserNotification('Web Agent — Missing Information', `Please fill ${missingFields || 'required field(s)'} in the live browser tab and click Continue.`);
                 } else if (receivedPacket.type === 'missing_info_completed') {
                     hideMissingInfoWarningCard();
                     appendLogItem(receivedPacket.text || 'Continue clicked — resuming browser agent...', 'entry-status');
@@ -1415,6 +1681,10 @@ function triggerBrowserWorkflow() {
                         }
                     }
                     refreshHistoryAfterOutcome(Boolean(receivedPacket.success));
+                    sendCloudBrowserNotification(
+                        receivedPacket.success ? 'Web Agent — Task Completed' : 'Web Agent — Task Notice',
+                        resultText.slice(0, 120)
+                    );
                 } else if (receivedPacket.type === 'stopped') {
                     const card = document.getElementById('humanVerificationCard');
                     if (card) card.style.display = 'none';
@@ -1506,7 +1776,7 @@ async function stopBrowserWorkflow() {
         const res = await fetch(`${activeExecutionBaseUrl || ''}/api/stop`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({}),
+            body: JSON.stringify({ run_token: activeRunToken }),
         });
         const packet = await res.json().catch(() => ({}));
         if (res.ok && packet.success) {
@@ -1572,7 +1842,7 @@ async function confirmVerificationDone() {
         const res = await fetch(`${activeExecutionBaseUrl || ''}/api/resume-verification`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({}),
+            body: JSON.stringify({ run_token: activeRunToken }),
         });
         const packet = await res.json().catch(() => ({}));
         if (!res.ok) {
@@ -1607,7 +1877,7 @@ async function continueMissingInfo() {
         const res = await fetch(`${activeExecutionBaseUrl || ''}/api/continue-missing-info`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({}),
+            body: JSON.stringify({ run_token: activeRunToken }),
         });
         const packet = await res.json().catch(() => ({}));
         if (!res.ok) {
@@ -1768,7 +2038,6 @@ async function sendUserQuery() {
 }
 
 document.addEventListener('DOMContentLoaded', () => {
-    loadSavedBridgeUrl();
     applyClientBrowserUi();
     fetchEnvKeys();
     fetchTaskHistory();
@@ -1776,9 +2045,10 @@ document.addEventListener('DOMContentLoaded', () => {
     onOpenBrowserModeChanged();
     detectClientBrowserAsync().then(() => {
         const openBrowserCheckbox = document.getElementById('useOpenBrowserCheckbox');
-        if (openBrowserCheckbox && openBrowserCheckbox.checked && detectedClientBrowser.supported) {
+        if ((isRemoteHosted() || (openBrowserCheckbox && openBrowserCheckbox.checked)) && detectedClientBrowser.supported) {
             refreshOpenBrowserStatus();
         }
+        maybeShowFirstTimeCloudPermissions();
     });
 
     const dropZone = document.getElementById('documentDropZone');
@@ -1808,9 +2078,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
     if (typeof window !== 'undefined' && window.addEventListener) {
         window.addEventListener('focus', () => {
-            const openBrowserCheckbox = document.getElementById('useOpenBrowserCheckbox');
-            if (openBrowserCheckbox && openBrowserCheckbox.checked) {
-                refreshOpenBrowserStatus();
+            if (!isRemoteHosted()) {
+                const openBrowserCheckbox = document.getElementById('useOpenBrowserCheckbox');
+                if (openBrowserCheckbox && openBrowserCheckbox.checked) {
+                    refreshOpenBrowserStatus();
+                }
             }
         });
     }
@@ -1818,6 +2090,8 @@ document.addEventListener('DOMContentLoaded', () => {
     document.addEventListener('keydown', (keyboardEvent) => {
         if (keyboardEvent.key === 'Escape') {
             closeApiModal();
+            closeUnsupportedBrowserModal();
+            closeCloudPermissionsModal(true);
         }
     });
 

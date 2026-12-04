@@ -268,6 +268,7 @@ class MissingInfoCoordinator:
         self.is_waiting: bool = False
         self.last_missing_fields: str = ""
         self.last_message: str = ""
+        self.run_token: Optional[str] = None
         self._listener: Optional[Callable[[Dict[str, Any]], None]] = None
 
     @classmethod
@@ -278,6 +279,36 @@ class MissingInfoCoordinator:
 
     def register_listener(self, listener: Optional[Callable[[Dict[str, Any]], None]]):
         self._listener = listener
+
+    def set_run_token(self, run_token: Optional[str]) -> None:
+        self.run_token = (run_token or "").strip() or None
+
+    async def _wait_for_gate_or_remote_signal(self) -> None:
+        assert self.active_gate is not None
+        if not self.run_token:
+            await self.active_gate.wait()
+            return
+        from core_config.environment_loader import is_serverless_environment
+        from core_config.supabase_store import SupabaseStore
+        if not (is_serverless_environment() and SupabaseStore.is_configured()):
+            await self.active_gate.wait()
+            return
+        while not self.active_gate.is_set():
+            try:
+                await asyncio.wait_for(self.active_gate.wait(), timeout=1.2)
+                return
+            except asyncio.TimeoutError:
+                try:
+                    signaled = await asyncio.to_thread(
+                        SupabaseStore.check_control_signal,
+                        self.run_token,
+                        "continue_missing_info",
+                    )
+                    if signaled:
+                        self.resolve_continue()
+                        return
+                except Exception:
+                    pass
 
     async def pause_for_missing_info(self, missing_fields: str = "", details: str = "") -> str:
         clean_fields = (missing_fields or "").strip() or "Unspecified question/field"
@@ -301,7 +332,7 @@ class MissingInfoCoordinator:
                 pass
 
         try:
-            await self.active_gate.wait()
+            await self._wait_for_gate_or_remote_signal()
             if not AttachedDocumentStore.get_store().is_enabled():
                 return (
                     "User pressed Continue and Attached Document Mode is now OFF. "
@@ -337,6 +368,7 @@ class MissingInfoCoordinator:
         self.active_gate = None
         self.last_missing_fields = ""
         self.last_message = ""
+        self.run_token = None
 
 
 def format_attached_document_block(filename: str, content: str) -> str:

@@ -7,7 +7,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/static/styles/theme.css?v=10">
+    <link rel="stylesheet" href="/static/styles/theme.css?v=11">
     <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
 </head>
 <body>
@@ -131,6 +131,103 @@
                         <button type="button" id="btnSetApi" class="btn btn-set-api" onclick="setCurrentApi()">
                             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
                             <span>Set API</span>
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Unsupported Browser Popup Modal -->
+        <div id="unsupportedBrowserModal" class="api-modal-container center-modal-container" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="unsupportedModalTitle">
+            <div class="api-modal-backdrop" onclick="closeUnsupportedBrowserModal()"></div>
+            <div class="api-modal-card center-modal-card unsupported-modal-card">
+                <div class="api-modal-header">
+                    <div class="api-modal-title">
+                        <span class="modal-icon-badge modal-badge-danger">
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+                        </span>
+                        <div>
+                            <span id="unsupportedModalTitle">Switch to Chrome or Edge</span>
+                            <span class="api-modal-subtitle">Unsupported Browser Detected</span>
+                        </div>
+                    </div>
+                    <button type="button" class="api-modal-close" onclick="closeUnsupportedBrowserModal()" title="Close" aria-label="Close popup">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+                    </button>
+                </div>
+                <div class="api-modal-body">
+                    <p id="unsupportedModalMessage" class="modal-lead-copy">
+                        This browser is not supported for automated browsing. Please open this page in <strong>Google Chrome</strong>, <strong>Microsoft Edge</strong>, or <strong>Brave</strong> on desktop.
+                    </p>
+                    <div class="supported-browser-chips">
+                        <span class="browser-chip">Google Chrome</span>
+                        <span class="browser-chip">Microsoft Edge</span>
+                        <span class="browser-chip">Brave</span>
+                    </div>
+                    <div class="api-actions-row">
+                        <button type="button" id="btnCopySiteForBrowser" class="btn btn-set-api" onclick="copyCurrentSiteUrl()">
+                            <span>Copy Page Link</span>
+                        </button>
+                        <button type="button" class="btn btn-test-api" onclick="dismissUnsupportedModalToChat()">
+                            <span>Use AI Chat Instead</span>
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- First-Time Cloud Browser Permissions Modal (Zero Coding Setup) -->
+        <div id="cloudPermissionsModal" class="api-modal-container center-modal-container" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="cloudPermsModalTitle">
+            <div class="api-modal-backdrop" onclick="closeCloudPermissionsModal(true)"></div>
+            <div class="api-modal-card center-modal-card">
+                <div class="api-modal-header">
+                    <div class="api-modal-title">
+                        <span class="modal-icon-badge modal-badge-sky">
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                        </span>
+                        <div>
+                            <span id="cloudPermsModalTitle">Browser Permissions</span>
+                            <span class="api-modal-subtitle">One-time setup · Runs in Cloud</span>
+                        </div>
+                    </div>
+                    <button type="button" class="api-modal-close" onclick="closeCloudPermissionsModal(true)" title="Close" aria-label="Close permissions popup">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+                    </button>
+                </div>
+                <div class="api-modal-body">
+                    <p class="modal-lead-copy">
+                        Allow these browser permissions once so the AI agent can open a live browser tab in front of you and alert you when finished:
+                    </p>
+                    <div class="perm-checklist">
+                        <div class="perm-item">
+                            <div class="perm-item-copy">
+                                <strong>1. New Tab / Pop-ups</strong>
+                                <span>Opens the live cloud browser in a new tab when you run a task.</span>
+                            </div>
+                            <span id="permPopupBadge" class="perm-status-pill perm-pending">Pending</span>
+                        </div>
+                        <div class="perm-item">
+                            <div class="perm-item-copy">
+                                <strong>2. Notifications</strong>
+                                <span>Alerts you if CAPTCHA verification is needed or when done.</span>
+                            </div>
+                            <span id="permNotifyBadge" class="perm-status-pill perm-pending">Pending</span>
+                        </div>
+                        <div class="perm-item">
+                            <div class="perm-item-copy">
+                                <strong>3. Clipboard</strong>
+                                <span>Enables one-click copy of task results and summaries.</span>
+                            </div>
+                            <span id="permClipboardBadge" class="perm-status-pill perm-pending">Pending</span>
+                        </div>
+                    </div>
+                    <div id="cloudPermsFeedbackBox" class="api-feedback-msg" style="display:none;"></div>
+                    <div class="api-actions-row">
+                        <button type="button" id="btnAllowCloudPerms" class="btn btn-set-api" onclick="requestCloudBrowserPermissions()">
+                            <span>Allow Permissions</span>
+                        </button>
+                        <button type="button" class="btn btn-test-api" onclick="closeCloudPermissionsModal(true)">
+                            <span>Continue</span>
                         </button>
                     </div>
                 </div>
@@ -271,35 +368,29 @@
                                 </div>
                             </div>
 
-                            <!-- Open Browser Connection & Permission Wizard Banner -->
+                            <!-- Browser Connection & Cloud Live Tab Bar -->
                             <div id="openBrowserSetupNotice" class="open-browser-notice" style="display:none;">
                                 <div class="open-browser-notice-header">
                                     <span class="open-browser-notice-title" id="openBrowserNoticeTitle">
-                                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+                                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
                                         <span id="openBrowserTitleText">Browser Setup</span>
                                     </span>
                                     <div class="open-browser-status-group">
                                         <span id="openBrowserStatusBadge" class="open-browser-status-badge status-pending">Checking...</span>
+                                        <button type="button" id="btnOpenLiveTab" class="btn btn-edge-setup" onclick="focusOrOpenLiveTab()" style="display:none;" title="Open the live cloud browser in a new tab">Open Live Tab ↗</button>
+                                        <button type="button" id="btnOpenCloudPerms" class="btn btn-subtle" onclick="openCloudPermissionsModal()" style="display:none;" title="Review browser permissions">Permissions</button>
                                         <button type="button" id="btnOpenBrowserInspect" class="btn btn-subtle" onclick="openBrowserInspectTab()" style="display:none;" title="Open browser permission page">Open Setup</button>
                                         <button type="button" id="btnCopyEdgeInspect" class="btn btn-edge-setup" onclick="copyEdgeInspectUrl()" style="display:none;">Copy Link</button>
-                                        <button type="button" class="btn btn-subtle" onclick="refreshOpenBrowserStatus()">
+                                        <button type="button" id="btnRecheckBrowserStatus" class="btn btn-subtle" onclick="refreshOpenBrowserStatus()">
                                             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
                                             <span>Check</span>
                                         </button>
                                     </div>
                                 </div>
 
-                                <div id="cloudBridgeWarningBox" class="cloud-bridge-box" style="display:none;">
-                                    <div class="cloud-bridge-title">Local Connector Required</div>
-                                    <p class="cloud-bridge-text" id="cloudBridgeText">
-                                        Run <code>python bootstrap.py</code> locally and click <strong>Allow</strong>.
-                                    </p>
-                                    <div class="cloud-bridge-actions">
-                                        <input type="text" id="localBridgeUrlInput" class="bridge-url-input" value="http://127.0.0.1:5000" aria-label="Local Connector URL" title="Local Connector URL">
-                                        <button type="button" class="btn btn-edge-setup" onclick="saveAndRecheckLocalBridge()">Connect</button>
-                                        <button type="button" id="btnSwitchCloudBrowser" class="btn btn-subtle" onclick="enableCloudBrowserMode()" style="display:none;">Cloud Browser</button>
-                                    </div>
-                                </div>
+                                <p id="cloudReadyNote" class="cloud-ready-note" style="display:none;">
+                                    Runs completely in the cloud with zero local setup. Your task opens live in a new tab right in front of you.
+                                </p>
 
                                 <div id="openBrowserInstructions" class="open-browser-notice-text">
                                     <div class="permission-warning-lead" id="permissionWarningLead" style="display:none;"></div>
@@ -479,6 +570,6 @@
     </div>
 
     <div id="toastContainer" class="toast-container" aria-live="polite"></div>
-    <script src="/static/scripts/orchestrator_ui.js?v=10"></script>
+    <script src="/static/scripts/orchestrator_ui.js?v=11"></script>
 </body>
 </html>
