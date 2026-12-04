@@ -392,7 +392,7 @@ for (const id of [
     'navBrowserBadge', 'browserIdentityPill', 'browserIdentityDot', 'browserIdentityText',
     'composerBrowserHint', 'useOpenBrowserLabel', 'useOpenBrowserCheckbox', 'backgroundModeCheckbox',
     'openBrowserSetupNotice', 'openBrowserTitleText', 'openBrowserStatusBadge',
-    'btnOpenLiveTab', 'btnUseCloudFallback', 'btnOpenCloudPerms', 'btnRecheckBrowserStatus', 'cloudReadyNote',
+    'btnOpenLiveTab', 'btnOpenCloudPerms', 'btnRecheckBrowserStatus', 'cloudReadyNote',
     'btnCopyEdgeInspect', 'btnOpenBrowserInspect', 'openBrowserInstructions',
     'permissionWarningLead', 'permissionStepsList', 'inspectUrlCode',
     'taskDirectiveInputBox', 'startExecutionButton', 'stopExecutionButton',
@@ -416,7 +416,7 @@ const openedTabs = [];
 const mockStorage = {};
 
 const sandbox = {
-    console, JSON, encodeURIComponent, setTimeout, clearTimeout, Promise, Math, Date,
+    console, JSON, URL, encodeURIComponent, setTimeout, clearTimeout, Promise, Math, Date,
     AbortController: global.AbortController,
     alert(m) { throw new Error(m); },
     marked: { parse: (t) => t },
@@ -515,15 +515,12 @@ vm.runInNewContext(source, sandbox);
     sandbox.triggerBrowserWorkflow();
     assert.strictEqual(streams.length, 1);
 
-    // 5. Remote Vercel hosting uses Local Connector (127.0.0.1:5000) when available so it opens a native tab (no tab-inside-a-tab)
+    // 5. Remote Vercel hosting runs zero-setup Cloud Browser mode & opens chromeless Live Tab (ui=false) next to Web Agent
     currentUA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36';
     sandbox.window.location.hostname = 'web-agent-five.vercel.app';
     sandbox.window.location.protocol = 'https:';
     sandbox.window.location.href = 'https://web-agent-five.vercel.app/';
     sandbox.fetch = async (url) => {
-        if (url.startsWith('http://127.0.0.1:5000/api/browser-status')) {
-            return { ok: true, json: async () => ({ ready: true, supported: true, browsers: ['Google Chrome'] }) };
-        }
         if (url.startsWith('/api/browser-status')) {
             return { ok: true, json: async () => ({ ready: false, supported: true, cloud_browser_available: true, is_serverless: true }) };
         }
@@ -532,58 +529,30 @@ vm.runInNewContext(source, sandbox);
     await sandbox.detectClientBrowserAsync();
     assert.strictEqual(elements.unsupportedBrowserModal.style.display, 'none');
     await sandbox.refreshOpenBrowserStatus();
-    assert.ok(elements.openBrowserStatusBadge.textContent.includes('Ready: Google Chrome'));
-
-    elements.taskDirectiveInputBox.value = 'Open amazon';
-    sandbox.triggerBrowserWorkflow();
-    assert.strictEqual(streams.length, 2);
-    assert.ok(streams[1].url.startsWith('http://127.0.0.1:5000/api/run?'));
-    assert.ok(streams[1].url.includes('browser_mode=attached'));
-    assert.strictEqual(openedTabs.length, 0);
-
-    // 6. Without Local Connector, auto cloud tab-inside-a-tab is NOT launched unless Cloud Mode is explicitly selected
-    sandbox.isTaskRunning = false;
-    sandbox.fetch = async (url) => {
-        if (url.startsWith('http://127.0.0.1:5000/api/browser-status')) {
-            throw new Error('ECONNREFUSED');
-        }
-        if (url.startsWith('/api/browser-status')) {
-            return { ok: true, json: async () => ({ ready: false, supported: true, cloud_browser_available: true, is_serverless: true }) };
-        }
-        return { ok: true, json: async () => ({ history: [] }) };
-    };
-    await sandbox.refreshOpenBrowserStatus();
-    assert.strictEqual(elements.openBrowserStatusBadge.textContent, 'Local Connector Offline');
-    elements.taskDirectiveInputBox.value = 'Blocked without connector';
-    sandbox.triggerBrowserWorkflow();
-    assert.strictEqual(streams.length, 2);
-
-    // Explicit Cloud Mode runs cloud live tab cleanly
-    sandbox.enableCloudBrowserMode();
-    await new Promise((r) => setTimeout(r, 15));
     sandbox.maybeShowFirstTimeCloudPermissions();
     assert.strictEqual(elements.cloudPermissionsModal.style.display, 'block');
     await sandbox.requestCloudBrowserPermissions();
     assert.strictEqual(elements.permPopupBadge.textContent, 'Allowed');
     assert.ok(elements.openBrowserStatusBadge.textContent.includes('Cloud Ready'));
+    assert.strictEqual(elements.openBrowserInstructions.style.display, 'none');
 
     elements.taskDirectiveInputBox.value = 'Check weather';
     sandbox.triggerBrowserWorkflow();
-    assert.strictEqual(streams.length, 3);
-    assert.ok(streams[2].url.startsWith('/api/run?'));
-    assert.ok(streams[2].url.includes('browser_mode=cloud'));
-    assert.ok(streams[2].url.includes('run_token='));
+    assert.strictEqual(streams.length, 2);
+    assert.ok(streams[1].url.startsWith('/api/run?'));
+    assert.ok(streams[1].url.includes('browser_mode=cloud'));
+    assert.ok(streams[1].url.includes('run_token='));
     assert.ok(openedTabs.some((t) => t.target === 'web_agent_live_tab'));
 
-    // Live view SSE event navigates the opened new tab directly to live_url
-    streams[2].onmessage({ data: JSON.stringify({ type: 'live_view', url: 'https://live.browser-use.com/session-123', text: 'Live ready' }) });
+    // Live view SSE event navigates the opened new tab to live_url with ui=false (no tab-inside-a-tab chrome)
+    streams[1].onmessage({ data: JSON.stringify({ type: 'live_view', url: 'https://live.browser-use.com/#wss=https%3A%2F%2Fdemo', text: 'Live ready' }) });
     const liveTab = openedTabs.find((t) => t.target === 'web_agent_live_tab').tab;
-    assert.strictEqual(liveTab.location.href, 'https://live.browser-use.com/session-123');
+    assert.strictEqual(liveTab.location.href, 'https://live.browser-use.com/?ui=false#wss=https%3A%2F%2Fdemo');
     assert.strictEqual(elements.btnOpenLiveTab.style.display, 'inline-flex');
 
     // Live view ended clears dead live URL and hides Open Live Tab button
     const tabsCountBeforeEnd = openedTabs.length;
-    streams[2].onmessage({ data: JSON.stringify({ type: 'live_view_ended', text: 'Cloud browser session closed.' }) });
+    streams[1].onmessage({ data: JSON.stringify({ type: 'live_view_ended', text: 'Cloud browser session closed.' }) });
     assert.strictEqual(elements.btnOpenLiveTab.style.display, 'none');
     sandbox.focusOrOpenLiveTab();
     assert.strictEqual(openedTabs.length, tabsCountBeforeEnd);

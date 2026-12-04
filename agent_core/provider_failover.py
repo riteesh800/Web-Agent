@@ -1412,7 +1412,9 @@ def construct_agent_llm(
     openrouter_credential = ConfigRegistry.lookup_secret("OPENROUTER_API_KEY")
     openai_credential = ConfigRegistry.lookup_secret("OPENAI_API_KEY")
     claude_credential = ConfigRegistry.lookup_secret("ANTHROPIC_API_KEY")
-    latency_limit = ConfigRegistry.read_numeric_setting("AI_ENGINE_TIMEOUT", 28.0)
+    from core_config.environment_loader import is_serverless_environment
+    default_latency = 16.0 if is_serverless_environment() else 28.0
+    latency_limit = ConfigRegistry.read_numeric_setting("AI_ENGINE_TIMEOUT", default_latency)
 
     slots: List[ProviderSlot] = []
 
