@@ -12,6 +12,11 @@ let activeRunToken = '';
 let activeLiveBrowserTab = null;
 let activeLiveViewUrl = '';
 let cloudBrowserAvailable = true;
+let extensionConnected = false;
+let extensionVersion = '';
+let extensionActiveTabId = null;
+let activeRunMode = 'server';
+let sessionOverrideApiKeys = {};
 let unsupportedModalDismissed = false;
 let cloudPermissionsPromptShown = false;
 let cloudPermPopupGranted = false;
@@ -333,7 +338,7 @@ async function requestCloudBrowserPermissions() {
 }
 
 function maybeShowFirstTimeCloudPermissions() {
-    if (cloudPermissionsPromptShown || !isRemoteHosted()) return;
+    if (extensionConnected || cloudPermissionsPromptShown || !isRemoteHosted()) return;
     const browser = detectedClientBrowser || detectClientBrowserSync();
     if (!browser || browser.isTestSandbox || !browser.supported) return;
     if (safeStorageGet('web_agent_cloud_perms_v1') === '1') return;
@@ -453,11 +458,188 @@ function navigateLiveBrowserTab(liveUrl) {
 }
 
 function focusOrOpenLiveTab() {
+    if (activeRunMode === 'extension' && extensionActiveTabId) {
+        postToWebAgentExtension('WEB_AGENT_EXT_FOCUS_TAB', { tabId: extensionActiveTabId });
+        return;
+    }
     if (!activeLiveViewUrl) {
         showUiToast('Run a task first to open a live browser tab.', 'warn');
         return;
     }
     navigateLiveBrowserTab(activeLiveViewUrl);
+}
+
+function postToWebAgentExtension(type, payload = {}) {
+    if (typeof window === 'undefined' || typeof window.postMessage !== 'function') {
+        return false;
+    }
+    try {
+        window.postMessage(
+            { source: 'web-agent-page', type, payload },
+            window.location && window.location.origin ? window.location.origin : '*'
+        );
+        return true;
+    } catch (err) {
+        return false;
+    }
+}
+
+function pingWebAgentExtension() {
+    postToWebAgentExtension('WEB_AGENT_EXT_PING', { ts: Date.now() });
+}
+
+function resetTaskControlsToIdle(succeededOutcome) {
+    isTaskRunning = false;
+    isStoppingTask = false;
+    activeRunMode = 'server';
+    extensionActiveTabId = null;
+    const card = document.getElementById('humanVerificationCard');
+    if (card) card.style.display = 'none';
+    hideMissingInfoWarningCard();
+    const triggerTaskButton = document.getElementById('startExecutionButton');
+    const stopTaskButton = document.getElementById('stopExecutionButton');
+    const liveTabBtn = document.getElementById('btnOpenLiveTab');
+    if (triggerTaskButton) {
+        triggerTaskButton.disabled = false;
+        triggerTaskButton.innerHTML = `${SVG_ICONS.play}<span>Run Task</span>`;
+    }
+    if (stopTaskButton) {
+        stopTaskButton.disabled = true;
+        stopTaskButton.innerHTML = `${SVG_ICONS.stop}<span>Stop</span>`;
+    }
+    if (liveTabBtn && !activeLiveViewUrl) {
+        liveTabBtn.style.display = 'none';
+    }
+    if (typeof succeededOutcome === 'boolean') {
+        fetchTaskHistory();
+    }
+}
+
+function handleExtensionWindowMessage(event) {
+    if (typeof window === 'undefined') return;
+    if (event.source !== window) return;
+    const data = event.data;
+    if (!data || typeof data !== 'object' || data.source !== 'web-agent-extension') return;
+
+    if (data.type === 'WEB_AGENT_EXT_READY' || data.type === 'WEB_AGENT_EXT_PONG') {
+        const wasConnected = extensionConnected;
+        extensionConnected = true;
+        extensionVersion = String(data.version || extensionVersion || '1.0.0');
+        closeCloudPermissionsModal(false);
+        if (!wasConnected) {
+            applyClientBrowserUi();
+            refreshOpenBrowserStatus();
+        }
+        return;
+    }
+
+    if (data.type !== 'WEB_AGENT_EXT_EVENT') return;
+    const eventType = String(data.eventType || '');
+    const payload = data.payload && typeof data.payload === 'object' ? data.payload : {};
+
+    if (activeRunMode !== 'extension' && eventType !== 'EXT_STARTED') {
+        return;
+    }
+
+    const activeBrowserName = getActiveBrowserLabel();
+    if (eventType === 'EXT_STARTED') {
+        activeRunMode = 'extension';
+        appendLogItem('Extension active — opening a real browser tab directly next to Web Agent...', 'entry-status');
+    } else if (eventType === 'EXT_STATUS') {
+        if (payload.tabId) {
+            extensionActiveTabId = payload.tabId;
+            const liveTabBtn = document.getElementById('btnOpenLiveTab');
+            if (liveTabBtn) {
+                liveTabBtn.style.display = 'inline-flex';
+                liveTabBtn.textContent = 'Switch to Working Tab ↗';
+            }
+        }
+    } else if (eventType === 'EXT_MODEL') {
+        updateActiveModelDisplay(payload);
+    } else if (eventType === 'EXT_LOG') {
+        if (payload.message) {
+            const msg = String(payload.message);
+            const cls = msg.startsWith('[WARN]') ? 'entry-warn'
+                : msg.startsWith('[ERROR]') ? 'entry-err'
+                : msg.startsWith('[ACTION]') || msg.startsWith('[TAB]') || msg.startsWith('[RESUME]') ? 'entry-status'
+                : '';
+            appendLogItem(msg, cls);
+        }
+    } else if (eventType === 'EXT_VERIFICATION_REQUIRED') {
+        const card = document.getElementById('humanVerificationCard');
+        const promptDesc = document.getElementById('verificationPromptMessage');
+        const confirmBtn = document.getElementById('btnConfirmVerification');
+        if (card) {
+            card.style.display = 'block';
+            card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+        if (promptDesc) {
+            const challengeReason = payload.reason || 'Verification required.';
+            promptDesc.innerHTML = `<strong>${escapeHtml(challengeReason)}</strong> Complete in your adjacent <strong>${escapeHtml(activeBrowserName)}</strong> tab, then click <strong>Done</strong>.`;
+        }
+        if (confirmBtn) {
+            confirmBtn.disabled = false;
+            confirmBtn.innerHTML = `${SVG_ICONS.check}<span>Done</span>`;
+        }
+        appendLogItem(`[Verification Required] ${payload.reason || 'Complete verification in the open tab.'}`, 'entry-warn');
+        sendCloudBrowserNotification('Web Agent — Verification Required', payload.reason || 'Complete verification in your working tab.');
+    } else if (eventType === 'EXT_MISSING_INFO_REQUIRED') {
+        const card = document.getElementById('missingInfoWarningCard');
+        const fieldsEl = document.getElementById('missingInfoFieldsText');
+        const promptDesc = document.getElementById('missingInfoPromptMessage');
+        const continueBtn = document.getElementById('btnContinueMissingInfo');
+        const detail = String(payload.prompt || payload.reason || 'Required information is missing from your attached document.');
+        if (fieldsEl) {
+            fieldsEl.style.display = 'block';
+            fieldsEl.textContent = detail;
+        }
+        if (promptDesc) {
+            promptDesc.innerHTML = `Fill the requested field(s) in your adjacent <strong>${escapeHtml(activeBrowserName)}</strong> tab and click <strong>Continue</strong>.`;
+        }
+        if (continueBtn) {
+            continueBtn.disabled = false;
+            continueBtn.innerHTML = `${SVG_ICONS.play}<span>Continue</span>`;
+        }
+        if (card) {
+            card.style.display = 'block';
+            card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+        appendLogItem(`[Missing Info] ${detail}`, 'entry-warn');
+    } else if (eventType === 'EXT_DONE') {
+        const resultText = String(payload.result || 'Task completed.');
+        const succeeded = payload.succeeded !== false;
+        retainedResearchOutput = resultText;
+        const summaryDisplayCard = document.getElementById('summaryDisplayCard');
+        const summaryContentContainer = document.getElementById('summaryContentContainer');
+        const statusHeadingElement = document.getElementById('summaryStatusHeading');
+        if (summaryDisplayCard) summaryDisplayCard.style.display = 'flex';
+        if (summaryContentContainer) summaryContentContainer.innerHTML = renderSafeMarkdown(resultText);
+        if (statusHeadingElement) {
+            if (succeeded) {
+                statusHeadingElement.innerHTML = `${SVG_ICONS.check}<span>Task Completed Successfully</span>`;
+                statusHeadingElement.style.color = '#38bdf8';
+            } else {
+                statusHeadingElement.innerHTML = '<span>Task Finished with Notice</span>';
+                statusHeadingElement.style.color = '#fbbf24';
+            }
+        }
+        appendLogItem(`Completed in ${payload.steps || 1} step(s).`, 'entry-status');
+        resetTaskControlsToIdle(succeeded);
+        sendCloudBrowserNotification(
+            succeeded ? 'Web Agent — Task Completed' : 'Web Agent — Task Notice',
+            resultText.slice(0, 120)
+        );
+    } else if (eventType === 'EXT_STOPPED') {
+        appendLogItem(payload.result || 'Task stopped by user.', 'entry-err');
+        resetTaskControlsToIdle(false);
+    } else if (eventType === 'EXT_ERROR') {
+        appendLogItem(payload.error || 'Extension execution failed.', 'entry-err');
+        resetTaskControlsToIdle(false);
+    }
+}
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('message', handleExtensionWindowMessage);
 }
 
 function applyClientBrowserUi() {
@@ -533,25 +715,49 @@ function applyClientBrowserUi() {
     const cloudNote = document.getElementById('cloudReadyNote');
     const permsBtn = document.getElementById('btnOpenCloudPerms');
     const recheckBtn = document.getElementById('btnRecheckBrowserStatus');
+    const downloadExtBtn = document.getElementById('btnDownloadExtension');
     const instructions = document.getElementById('openBrowserInstructions');
 
-    if (navBadge) navBadge.textContent = remoteHosted ? `${browser.shortName} · Cloud` : browser.shortName;
+    if (navBadge) {
+        navBadge.textContent = extensionConnected
+            ? `${browser.shortName} · Extension`
+            : (remoteHosted ? `${browser.shortName} · Cloud` : browser.shortName);
+    }
     if (identityPill) identityPill.className = 'pill pill-edge';
-    if (identityDot) identityDot.className = 'status-dot dot-sky';
-    if (identityText) identityText.textContent = remoteHosted ? `${browser.name} (Cloud)` : browser.name;
+    if (identityDot) identityDot.className = extensionConnected ? 'status-dot dot-emerald' : 'status-dot dot-sky';
+    if (identityText) {
+        identityText.textContent = extensionConnected
+            ? `${browser.name} (Extension)`
+            : (remoteHosted ? `${browser.name} (Cloud)` : browser.name);
+    }
     if (composerHint) {
         composerHint.textContent = '';
     }
     if (openBrowserLabel) {
-        openBrowserLabel.textContent = remoteHosted ? 'Open Live Browser Tab' : `Use Open ${browser.name}`;
+        openBrowserLabel.textContent = extensionConnected
+            ? `Real Next Tab (${browser.shortName})`
+            : (remoteHosted ? 'Open Live Browser Tab' : `Use Open ${browser.name}`);
     }
     if (noticeTitleText) {
-        noticeTitleText.textContent = remoteHosted ? `Cloud Browser · ${browser.name}` : `${browser.name} Setup`;
+        noticeTitleText.textContent = extensionConnected
+            ? `Browser Extension · ${browser.name}`
+            : (remoteHosted ? `Browser Companion · ${browser.name}` : `${browser.name} Setup`);
     }
-    if (cloudNote) cloudNote.style.display = remoteHosted ? 'block' : 'none';
-    if (permsBtn) permsBtn.style.display = remoteHosted ? 'inline-flex' : 'none';
-    if (recheckBtn) recheckBtn.style.display = remoteHosted ? 'none' : 'inline-flex';
-    if (instructions && remoteHosted) instructions.style.display = 'none';
+    if (downloadExtBtn) {
+        downloadExtBtn.style.display = (remoteHosted && !extensionConnected) ? 'inline-flex' : 'none';
+    }
+    if (cloudNote) {
+        if (extensionConnected) {
+            cloudNote.style.display = 'block';
+            cloudNote.textContent = 'Web Agent Extension connected. Tasks open your real browser tab directly next to this page using your own logins and Gemini → Groq → OpenRouter.';
+        } else {
+            cloudNote.style.display = remoteHosted ? 'block' : 'none';
+            cloudNote.textContent = 'Install the one-time Browser Extension to run tasks in a real browser tab next to this page, or use Cloud Browser fallback when configured.';
+        }
+    }
+    if (permsBtn) permsBtn.style.display = (remoteHosted && !extensionConnected && cloudBrowserAvailable) ? 'inline-flex' : 'none';
+    if (recheckBtn) recheckBtn.style.display = 'inline-flex';
+    if (instructions && extensionConnected) instructions.style.display = 'none';
 
     if (copyBtn && !copyBtn.textContent.startsWith('Copied!')) {
         copyBtn.textContent = 'Copy Link';
@@ -953,6 +1159,7 @@ async function setCurrentApi() {
 
         if (response.ok && result.success) {
             cachedEnvKeys[provider] = key;
+            sessionOverrideApiKeys[provider] = key;
             syncCurrentProviderDisplay();
             syncStandbyModelIndicator();
 
@@ -1033,6 +1240,8 @@ async function refreshOpenBrowserStatus() {
     const cloudNote = document.getElementById('cloudReadyNote');
     const permsBtn = document.getElementById('btnOpenCloudPerms');
     const liveTabBtn = document.getElementById('btnOpenLiveTab');
+    const downloadExtBtn = document.getElementById('btnDownloadExtension');
+    const stepsList = document.getElementById('permissionStepsList');
     if (!badge) return;
 
     const browser = detectedClientBrowser || detectClientBrowserSync();
@@ -1040,10 +1249,27 @@ async function refreshOpenBrowserStatus() {
     const inspectUrl = getActiveInspectUrl();
     const querySuffix = browser.id ? `?browser=${encodeURIComponent(browser.id)}` : '';
 
+    if (extensionConnected) {
+        if (copyBtn) copyBtn.style.display = 'none';
+        if (openInspectBtn) openInspectBtn.style.display = 'none';
+        if (instructions) instructions.style.display = 'none';
+        if (downloadExtBtn) downloadExtBtn.style.display = 'none';
+        if (permsBtn) permsBtn.style.display = 'none';
+        if (cloudNote) {
+            cloudNote.style.display = 'block';
+            cloudNote.textContent = `Extension v${extensionVersion || '1.0.0'} connected — tasks open a real ${browserLabel} tab right next to Web Agent.`;
+        }
+        if (liveTabBtn) liveTabBtn.style.display = extensionActiveTabId ? 'inline-flex' : 'none';
+        badge.className = 'open-browser-status-badge status-ready';
+        badge.textContent = `Ready: Real Next-Tab Mode`;
+        return;
+    }
+
     badge.className = 'open-browser-status-badge status-pending';
-    badge.textContent = isRemoteHosted() ? 'Checking Cloud Browser...' : `Checking ${browserLabel}...`;
+    badge.textContent = isRemoteHosted() ? 'Checking Extension / Cloud...' : `Checking ${browserLabel}...`;
 
     if (isRemoteHosted()) {
+        pingWebAgentExtension();
         try {
             const serverRes = await fetch(`/api/browser-status${querySuffix}`);
             if (serverRes.ok) {
@@ -1056,21 +1282,42 @@ async function refreshOpenBrowserStatus() {
 
         if (copyBtn) copyBtn.style.display = 'none';
         if (openInspectBtn) openInspectBtn.style.display = 'none';
-        if (instructions) instructions.style.display = 'none';
-        if (cloudNote) cloudNote.style.display = 'block';
-        if (permsBtn) permsBtn.style.display = 'inline-flex';
+        if (downloadExtBtn) downloadExtBtn.style.display = 'inline-flex';
+        if (permsBtn) permsBtn.style.display = cloudBrowserAvailable ? 'inline-flex' : 'none';
         if (liveTabBtn) liveTabBtn.style.display = activeLiveViewUrl ? 'inline-flex' : 'none';
 
+        const extPageUrl = browser.id === 'edge'
+            ? 'edge://extensions'
+            : browser.id === 'brave'
+                ? 'brave://extensions'
+                : 'chrome://extensions';
+
         if (cloudBrowserAvailable) {
+            if (instructions) instructions.style.display = 'none';
+            if (cloudNote) {
+                cloudNote.style.display = 'block';
+                cloudNote.textContent = 'Cloud Browser is available, or click Download Extension (.zip) once so tasks open real tabs right beside this page.';
+            }
             badge.className = 'open-browser-status-badge status-ready';
-            badge.textContent = 'Cloud Ready · Live New Tab';
+            badge.textContent = 'Cloud Ready · Download Extension for Real Tabs';
         } else {
+            if (cloudNote) cloudNote.style.display = 'none';
+            if (instructions) instructions.style.display = 'block';
+            if (stepsList) {
+                stepsList.innerHTML = `
+                    <li>Click <strong>Download Extension (.zip)</strong> above and unzip it once</li>
+                    <li>Open <code>${escapeHtml(extPageUrl)}</code> and turn ON <strong>Developer mode</strong></li>
+                    <li>Click <strong>Load unpacked</strong> and select the unzipped folder</li>
+                    <li>Refresh this tab — every task will open a real tab right next to this page</li>
+                `;
+            }
             badge.className = 'open-browser-status-badge status-warn';
-            badge.textContent = 'Cloud Browser Key Required on Server';
+            badge.textContent = 'Install Extension (1-Time)';
         }
         return;
     }
 
+    if (downloadExtBtn) downloadExtBtn.style.display = 'none';
     if (cloudNote) cloudNote.style.display = 'none';
     if (permsBtn) permsBtn.style.display = 'none';
     try {
@@ -1445,6 +1692,17 @@ async function onDocumentToggleChanged() {
     } catch (err) {
         console.warn('Failed to update document toggle state:', err);
     }
+
+    if (activeRunMode === 'extension' && isTaskRunning) {
+        postToWebAgentExtension('WEB_AGENT_EXT_DOC_UPDATE', {
+            document: {
+                enabled: Boolean(attachedDocumentState.useDocument),
+                name: attachedDocumentState.filename || '',
+                doc_id: attachedDocumentState.docId || null,
+                content: attachedDocumentState.rawContent || '',
+            },
+        });
+    }
 }
 
 async function removeAttachedDocument() {
@@ -1511,14 +1769,16 @@ function triggerBrowserWorkflow() {
     const effectiveBackground = useOpenBrowser ? false : isBackground;
     const remoteHost = isRemoteHosted();
     const browserApiBase = getBrowserApiBaseUrl();
+    const useExtensionBridge = Boolean(extensionConnected && (remoteHost || useOpenBrowser));
 
     activeRunToken = `run_${Math.random().toString(36).slice(2, 10)}_${Date.now()}`;
     activeLiveViewUrl = '';
+    extensionActiveTabId = null;
     const liveTabBtn = document.getElementById('btnOpenLiveTab');
     if (liveTabBtn) liveTabBtn.style.display = 'none';
 
     let popupBlockedNotice = false;
-    if (remoteHost && useOpenBrowser && !isBackground) {
+    if (!useExtensionBridge && remoteHost && useOpenBrowser && !isBackground) {
         const openedTab = openLiveBrowserPlaceholderTab();
         if (!openedTab && typeof window !== 'undefined' && typeof window.open === 'function') {
             popupBlockedNotice = true;
@@ -1540,6 +1800,7 @@ function triggerBrowserWorkflow() {
 
     isStoppingTask = false;
     isTaskRunning = true;
+    activeRunMode = useExtensionBridge ? 'extension' : 'server';
     activeExecutionBaseUrl = browserApiBase;
     hideTaskHistory();
 
@@ -1568,6 +1829,35 @@ function triggerBrowserWorkflow() {
 
     if (activeLiveStreamConnection) {
         activeLiveStreamConnection.close();
+        activeLiveStreamConnection = null;
+    }
+
+    if (useExtensionBridge) {
+        const cleanSessionKeys = {};
+        for (const [k, v] of Object.entries(sessionOverrideApiKeys || {})) {
+            if (v && typeof v === 'string' && !v.includes('...')) {
+                cleanSessionKeys[k] = v;
+            }
+        }
+        const apiOrigin = (typeof window !== 'undefined' && window.location && window.location.origin && window.location.origin !== 'null')
+            ? window.location.origin
+            : '';
+        postToWebAgentExtension('WEB_AGENT_EXT_START', {
+            task: directiveQuery,
+            silentMode: effectiveBackground,
+            history: conversationHistoryRecords.slice(-6),
+            document: {
+                enabled: useDocument,
+                name: attachedDocumentState.filename || '',
+                doc_id: attachedDocumentState.docId || null,
+                content: useDocument ? (attachedDocumentState.rawContent || '') : '',
+            },
+            apiBase: browserApiBase || apiOrigin,
+            maxSteps: 20,
+            apiKeys: cleanSessionKeys,
+            runToken: activeRunToken,
+        });
+        return;
     }
 
     let hasFetchedOutcomeHistory = false;
@@ -1818,6 +2108,16 @@ async function stopBrowserWorkflow() {
 
     appendLogItem('Stop requested — halting program and browser agent...', 'entry-warn');
 
+    if (activeRunMode === 'extension') {
+        postToWebAgentExtension('WEB_AGENT_EXT_STOP', { runToken: activeRunToken });
+        setTimeout(() => {
+            if (isStoppingTask && activeRunMode === 'extension') {
+                resetTaskControlsToIdle(false);
+            }
+        }, 1200);
+        return;
+    }
+
     if (activeLiveStreamConnection) {
         const streamToClose = activeLiveStreamConnection;
         activeLiveStreamConnection = null;
@@ -1892,6 +2192,14 @@ async function confirmVerificationDone() {
         confirmBtn.innerHTML = '<span>Resuming Agent...</span>';
     }
 
+    if (activeRunMode === 'extension') {
+        postToWebAgentExtension('WEB_AGENT_EXT_RESUME_VERIFICATION', { runToken: activeRunToken });
+        const card = document.getElementById('humanVerificationCard');
+        if (card) card.style.display = 'none';
+        appendLogItem('Verification confirmation sent to browser extension.', 'entry-status');
+        return;
+    }
+
     try {
         const res = await fetch(`${activeExecutionBaseUrl || ''}/api/resume-verification`, {
             method: 'POST',
@@ -1925,6 +2233,13 @@ async function continueMissingInfo() {
     if (continueBtn) {
         continueBtn.disabled = true;
         continueBtn.innerHTML = '<span>Continuing...</span>';
+    }
+
+    if (activeRunMode === 'extension') {
+        postToWebAgentExtension('WEB_AGENT_EXT_CONTINUE_MISSING_INFO', { runToken: activeRunToken });
+        hideMissingInfoWarningCard();
+        appendLogItem('Continue confirmation sent to browser extension.', 'entry-status');
+        return;
     }
 
     try {
@@ -2092,6 +2407,8 @@ async function sendUserQuery() {
 }
 
 document.addEventListener('DOMContentLoaded', () => {
+    pingWebAgentExtension();
+    setTimeout(pingWebAgentExtension, 350);
     applyClientBrowserUi();
     fetchEnvKeys();
     fetchTaskHistory();

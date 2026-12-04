@@ -1,5 +1,6 @@
 import asyncio
 import inspect
+import io
 import json
 import logging
 import os
@@ -7,12 +8,13 @@ import shutil
 import threading
 import time
 import webbrowser
+import zipfile
 from pathlib import Path
 from typing import Any, Optional
 
 import uvicorn
 from starlette.applications import Starlette
-from starlette.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
+from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
@@ -31,6 +33,7 @@ from agent_core.provider_failover import (
     analyze_provider_exception,
     execute_dialogue_query,
 )
+from agent_core.extension_planner import plan_extension_step
 from agent_core.document_context import (
     AttachedDocumentStore,
     MissingInfoCoordinator,
@@ -1032,6 +1035,51 @@ async def open_browser_inspect_action(incoming_call):
         return JSONResponse({"success": False, "error": str(caught_fault)}, status_code=500)
 
 
+async def extension_step_action(incoming_call):
+    try:
+        body = await _read_json_dict(incoming_call)
+    except ValueError as exc:
+        return JSONResponse({"status": "error", "error": str(exc)}, status_code=400)
+
+    try:
+        result = await plan_extension_step(body)
+        status_code = 200 if result.get("status") == "ok" else 400
+        if status_code == 400 and "provider key" in str(result.get("error", "")).lower():
+            status_code = 503
+        return JSONResponse(result, status_code=status_code)
+    except Exception as exc:
+        return JSONResponse({"status": "error", "error": str(exc)}, status_code=500)
+
+
+async def download_extension_bundle_action(_incoming_call):
+    ext_dir = Path(__file__).resolve().parent.parent / "extension"
+    manifest_file = ext_dir / "manifest.json"
+    if not manifest_file.is_file():
+        return JSONResponse(
+            {"status": "error", "error": "Extension directory is not available on this server."},
+            status_code=404,
+        )
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for file_path in sorted(ext_dir.rglob("*")):
+            if not file_path.is_file():
+                continue
+            rel = file_path.relative_to(ext_dir).as_posix()
+            if "__pycache__" in rel or rel.endswith(".DS_Store"):
+                continue
+            zf.write(file_path, arcname=f"web-agent-extension/{rel}")
+
+    return Response(
+        content=buf.getvalue(),
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": 'attachment; filename="web-agent-extension.zip"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
 async def system_readiness_check(incoming_call):
     ConfigRegistry.sync_environment()
     providers = {
@@ -1042,12 +1090,14 @@ async def system_readiness_check(incoming_call):
         "anthropic": bool(ConfigRegistry.lookup_secret("ANTHROPIC_API_KEY")),
     }
     active_chain = [name for name in ("gemini", "groq", "openrouter") if providers.get(name)]
+    ext_ready = (Path(__file__).resolve().parent.parent / "extension" / "manifest.json").is_file()
     return JSONResponse({
         "status": "online",
         "environment": "vercel" if is_serverless_environment() else "local",
         "supabase_configured": SupabaseStore.is_configured(),
         "supabase_available": SupabaseStore.is_available(),
         "cloud_browser_available": bool(ConfigRegistry.lookup_secret("BROWSER_USE_API_KEY")),
+        "extension_available": ext_ready,
         "supported_browsers": ["chrome", "edge", "brave"],
         "providers": providers,
         "active_chain": active_chain,
@@ -1117,6 +1167,8 @@ def build_server_app():
         Route("/api/save-key", save_token_action, methods=["POST"]),
         Route("/api/set-key", save_token_action, methods=["POST"]),
         Route("/api/health", system_readiness_check, methods=["GET"]),
+        Route("/api/extension/step", extension_step_action, methods=["POST"]),
+        Route("/api/extension-bundle.zip", download_extension_bundle_action, methods=["GET"]),
         Route("/api/browser-status", browser_status_action, methods=["GET"]),
         Route("/api/open-edge-inspect", open_edge_inspect_action, methods=["POST"]),
         Route("/api/open-browser-inspect", open_browser_inspect_action, methods=["POST"]),
