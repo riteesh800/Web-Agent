@@ -14,7 +14,7 @@ from typing import Any, Optional
 
 import uvicorn
 from starlette.applications import Starlette
-from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
+from starlette.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
@@ -24,8 +24,21 @@ from core_config.environment_loader import (
     configure_serverless_runtime_dirs,
     is_serverless_environment,
 )
-from core_config.history_db import TaskHistoryDatabase
+from core_config.history_db import ChatHistoryDatabase, TaskHistoryDatabase
 from core_config.supabase_store import SupabaseStore
+from core_config.auth_manager import (
+    OAUTH_STATE_COOKIE_NAME,
+    OAUTH_STATE_MAX_AGE_S,
+    build_google_oauth_start_params,
+    clear_session_cookie,
+    complete_google_oauth_callback,
+    is_google_oauth_configured,
+    is_https_request,
+    login_with_email_password,
+    resolve_user_from_request,
+    set_session_cookie,
+    signup_with_email_password,
+)
 from agent_core.stream_collector import ConsoleLogCollector
 from agent_core.provider_failover import (
     ResilientModelBridge,
@@ -39,6 +52,7 @@ from agent_core.document_context import (
     MissingInfoCoordinator,
     build_document_guided_directives,
     format_attached_document_block,
+    slot_key_for_user,
 )
 from agent_core.navigation_driver import (
     BrowserSessionManager,
@@ -146,11 +160,153 @@ async def get_keys_action(incoming_call):
     })
 
 
+async def auth_me_action(incoming_call):
+    user = resolve_user_from_request(incoming_call)
+    return JSONResponse(
+        {
+            "authenticated": bool(user),
+            "user": user,
+            "google_oauth_enabled": is_google_oauth_configured(),
+        },
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
+    )
+
+
+async def auth_signup_action(incoming_call):
+    try:
+        body = await _read_json_dict(incoming_call)
+    except ValueError as exc:
+        return JSONResponse({"status": "error", "error": str(exc)}, status_code=400)
+
+    try:
+        result, status_code = signup_with_email_password(
+            name=str(body.get("name") or ""),
+            email=str(body.get("email") or ""),
+            password=str(body.get("password") or ""),
+        )
+    except ValueError as val_err:
+        return JSONResponse({"status": "error", "code": "VALIDATION_ERROR", "error": str(val_err)}, status_code=400)
+    except Exception as exc:
+        return JSONResponse({"status": "error", "error": str(exc)}, status_code=500)
+
+    response = JSONResponse(result, status_code=status_code)
+    if result.get("status") == "ok" and isinstance(result.get("user"), dict):
+        set_session_cookie(response, incoming_call, result["user"])
+    return response
+
+
+async def auth_login_action(incoming_call):
+    try:
+        body = await _read_json_dict(incoming_call)
+    except ValueError as exc:
+        return JSONResponse({"status": "error", "error": str(exc)}, status_code=400)
+
+    try:
+        result, status_code = login_with_email_password(
+            email=str(body.get("email") or ""),
+            password=str(body.get("password") or ""),
+        )
+    except ValueError as val_err:
+        return JSONResponse({"status": "error", "code": "VALIDATION_ERROR", "error": str(val_err)}, status_code=400)
+    except Exception as exc:
+        return JSONResponse({"status": "error", "error": str(exc)}, status_code=500)
+
+    response = JSONResponse(result, status_code=status_code)
+    if result.get("status") == "ok" and isinstance(result.get("user"), dict):
+        set_session_cookie(response, incoming_call, result["user"])
+    return response
+
+
+async def auth_logout_action(incoming_call):
+    response = JSONResponse({"status": "ok", "authenticated": False})
+    clear_session_cookie(response, incoming_call)
+    return response
+
+
+async def auth_google_start_action(incoming_call):
+    mode = str(incoming_call.query_params.get("mode") or "popup").strip().lower()
+    try:
+        auth_url, state_cookie = build_google_oauth_start_params(incoming_call, mode=mode)
+    except RuntimeError as cfg_err:
+        err_msg = json.dumps(str(cfg_err))
+        if mode == "popup":
+            html = (
+                "<!DOCTYPE html><html><body style='background:#0b0f19;color:#f1f5f9;font-family:sans-serif;padding:24px;'>"
+                f"<p>{str(cfg_err)}</p>"
+                "<script>try{if(window.opener){window.opener.postMessage({type:'WEB_AGENT_AUTH_ERROR',error:"
+                + err_msg
+                + "},window.location.origin);}setTimeout(()=>window.close(),1500);}catch(e){}</script>"
+                "</body></html>"
+            )
+            return HTMLResponse(html, status_code=503)
+        return JSONResponse({"status": "error", "error": str(cfg_err)}, status_code=503)
+
+    resp = RedirectResponse(url=auth_url, status_code=302)
+    resp.set_cookie(
+        key=OAUTH_STATE_COOKIE_NAME,
+        value=state_cookie,
+        max_age=OAUTH_STATE_MAX_AGE_S,
+        path="/",
+        httponly=True,
+        samesite="lax",
+        secure=is_https_request(incoming_call),
+    )
+    return resp
+
+
+async def auth_google_callback_action(incoming_call):
+    try:
+        user, mode = await complete_google_oauth_callback(incoming_call)
+    except Exception as exc:
+        err_text = str(exc)
+        err_json = json.dumps(err_text)
+        html = (
+            "<!DOCTYPE html><html><body style='background:#0b0f19;color:#f8fafc;font-family:Inter,system-ui,sans-serif;padding:28px;text-align:center;'>"
+            "<h3>Google Sign-In Failed</h3>"
+            "<p id='msg' style='color:#fca5a5;'></p>"
+            "<script>document.getElementById('msg').textContent=" + err_json + ";"
+            "try{if(window.opener){window.opener.postMessage({type:'WEB_AGENT_AUTH_ERROR',error:"
+            + err_json
+            + "},window.location.origin);setTimeout(()=>window.close(),1400);}}catch(e){}</script>"
+            "<p><a href='/' style='color:#38bdf8;'>Return to Web Agent</a></p>"
+            "</body></html>"
+        )
+        resp = HTMLResponse(html, status_code=400)
+        resp.delete_cookie(key=OAUTH_STATE_COOKIE_NAME, path="/")
+        return resp
+
+    if mode == "redirect":
+        resp = RedirectResponse(url="/?auth=success", status_code=302)
+        resp.delete_cookie(key=OAUTH_STATE_COOKIE_NAME, path="/")
+        set_session_cookie(resp, incoming_call, user)
+        return resp
+
+    user_json = json.dumps(user)
+    html = (
+        "<!DOCTYPE html><html><body style='background:#0b0f19;color:#f8fafc;font-family:Inter,system-ui,sans-serif;padding:28px;text-align:center;'>"
+        "<h3>Signed in cleanly</h3><p>Returning to Web Agent...</p>"
+        "<script>try{if(window.opener){window.opener.postMessage({type:'WEB_AGENT_AUTH_SUCCESS',user:"
+        + user_json
+        + "},window.location.origin);window.close();}else{window.location.href='/';}}catch(e){window.location.href='/';}</script>"
+        "</body></html>"
+    )
+    resp = HTMLResponse(html, status_code=200)
+    resp.delete_cookie(key=OAUTH_STATE_COOKIE_NAME, path="/")
+    set_session_cookie(resp, incoming_call, user)
+    return resp
+
+
 async def get_task_history_action(incoming_call):
     try:
-        history_records = TaskHistoryDatabase.get_recent_tasks(limit=10)
+        user = resolve_user_from_request(incoming_call)
+        if not user:
+            return JSONResponse(
+                {"history": [], "auth_required": True},
+                headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
+            )
+        history_records = TaskHistoryDatabase.get_recent_tasks(limit=10, user_id=user["id"])
         return JSONResponse(
-            {"history": history_records},
+            {"history": history_records, "auth_required": False},
             headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
         )
     except Exception as caught_fault:
@@ -160,16 +316,36 @@ async def get_task_history_action(incoming_call):
 async def record_task_history_action(incoming_call):
     try:
         payload_dict = await _read_json_dict(incoming_call)
+        user = resolve_user_from_request(incoming_call)
+        if not user:
+            return JSONResponse({"success": False, "auth_required": True, "history": []})
         task_str = str(payload_dict.get("task") or "").strip()
         is_success = _parse_bool_flag(payload_dict.get("succeeded"), default=False)
         if task_str:
-            TaskHistoryDatabase.record_task(task_str, is_success)
-        history_records = TaskHistoryDatabase.get_recent_tasks(limit=10)
+            TaskHistoryDatabase.record_task(task_str, is_success, user_id=user["id"])
+        history_records = TaskHistoryDatabase.get_recent_tasks(limit=10, user_id=user["id"])
         return JSONResponse({"success": True, "history": history_records})
     except ValueError as validation_err:
         return JSONResponse({"error": str(validation_err)}, status_code=400)
     except Exception as caught_fault:
         return JSONResponse({"error": str(caught_fault)}, status_code=500)
+
+
+async def get_chat_history_action(incoming_call):
+    try:
+        user = resolve_user_from_request(incoming_call)
+        if not user:
+            return JSONResponse(
+                {"messages": [], "auth_required": True},
+                headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
+            )
+        messages = ChatHistoryDatabase.get_recent_messages(user_id=user["id"], limit=10)
+        return JSONResponse(
+            {"messages": messages, "auth_required": False},
+            headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
+        )
+    except Exception as caught_fault:
+        return JSONResponse({"error": str(caught_fault), "messages": []}, status_code=500)
 
 
 async def test_key_action(incoming_call):
@@ -266,6 +442,12 @@ async def save_token_action(incoming_call):
 
 
 async def dialogue_turn_action(incoming_call):
+    user = resolve_user_from_request(incoming_call)
+    user_id = user["id"] if user else None
+    doc_slot_key = slot_key_for_user(user_id)
+    doc_store = AttachedDocumentStore.get_store()
+    doc_consumed = False
+
     try:
         payload_dict = await _read_json_dict(incoming_call)
         client_question = str(payload_dict.get("message") or "").strip()
@@ -276,14 +458,44 @@ async def dialogue_turn_action(incoming_call):
         if not client_question:
             return JSONResponse({"error": "Query message cannot be blank"}, status_code=400)
 
+        effective_context = attached_findings
+        if doc_slot_key:
+            active_doc = doc_store.get_active_document(slot_key=doc_slot_key)
+            if active_doc:
+                doc_block = format_attached_document_block(active_doc["filename"], active_doc["content"])
+                effective_context = f"{effective_context}\n\n{doc_block}".strip() if effective_context else doc_block
+
         ConfigRegistry.sync_environment()
-        assistant_statement = await execute_dialogue_query(
-            prompt_query=client_question,
-            past_conversation=prior_messages,
-            context_brief=attached_findings,
-            timeout_allowance=12.0,
-        )
-        return JSONResponse({"reply": assistant_statement})
+        try:
+            assistant_statement = await execute_dialogue_query(
+                prompt_query=client_question,
+                past_conversation=prior_messages,
+                context_brief=effective_context,
+                timeout_allowance=12.0,
+            )
+        finally:
+            if doc_slot_key and doc_store.get_status(slot_key=doc_slot_key).get("has_document"):
+                try:
+                    doc_store.clear_document(slot_key=doc_slot_key)
+                    doc_consumed = True
+                except Exception:
+                    pass
+
+        if user_id:
+            try:
+                ChatHistoryDatabase.record_turn(
+                    user_id=user_id,
+                    user_message=client_question,
+                    assistant_reply=assistant_statement,
+                )
+            except Exception as chat_hist_err:
+                service_logger.warning(f"Could not save chat history: {chat_hist_err}")
+
+        return JSONResponse({
+            "reply": assistant_statement,
+            "saved_to_history": bool(user_id),
+            "document_consumed": doc_consumed,
+        })
 
     except ValueError as validation_err:
         return JSONResponse({"error": str(validation_err)}, status_code=400)
@@ -304,9 +516,14 @@ async def dialogue_turn_action(incoming_call):
                 "limit_type": fault_diagnostic["category"],
                 "error": str(caught_fault),
                 "reply": guidance_advice,
+                "document_consumed": doc_consumed,
             }, status_code=http_status)
 
-        return JSONResponse({"error": str(caught_fault), "reply": f"❌ Error: {str(caught_fault)}"}, status_code=500)
+        return JSONResponse({
+            "error": str(caught_fault),
+            "reply": f"❌ Error: {str(caught_fault)}",
+            "document_consumed": doc_consumed,
+        }, status_code=500)
 
 
 async def _extract_optional_run_token(incoming_call) -> str:
@@ -368,13 +585,40 @@ async def continue_missing_info_action(incoming_call):
 
 
 async def get_document_status_action(incoming_call):
+    user = resolve_user_from_request(incoming_call)
+    if not user:
+        return JSONResponse(
+            {
+                "has_document": False,
+                "doc_id": None,
+                "filename": None,
+                "size_bytes": 0,
+                "line_count": 0,
+                "field_count": 0,
+                "preview": "",
+                "use_document": False,
+                "auth_required": True,
+            },
+            headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
+        )
+    slot_key = slot_key_for_user(user["id"]) or "default"
     return JSONResponse(
-        AttachedDocumentStore.get_store().get_status(),
+        {**AttachedDocumentStore.get_store().get_status(slot_key=slot_key), "auth_required": False},
         headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
     )
 
 
 async def upload_document_action(incoming_call):
+    user = resolve_user_from_request(incoming_call)
+    if not user:
+        return JSONResponse(
+            {
+                "success": False,
+                "auth_required": True,
+                "error": "Please sign in or create an account to attach documents.",
+            },
+            status_code=401,
+        )
     try:
         content_type = (incoming_call.headers.get("content-type") or "").lower()
         filename = ""
@@ -392,7 +636,8 @@ async def upload_document_action(incoming_call):
             filename = str(payload_dict.get("filename") or "")
             raw_payload = str(payload_dict.get("content") or "")
 
-        status = AttachedDocumentStore.get_store().set_document(filename, raw_payload)
+        slot_key = slot_key_for_user(user["id"]) or "default"
+        status = AttachedDocumentStore.get_store().set_document(filename, raw_payload, slot_key=slot_key)
         return JSONResponse({"success": True, **status})
     except ValueError as validation_err:
         return JSONResponse({"success": False, "error": str(validation_err)}, status_code=400)
@@ -401,18 +646,40 @@ async def upload_document_action(incoming_call):
 
 
 async def delete_document_action(incoming_call):
+    user = resolve_user_from_request(incoming_call)
+    if not user:
+        return JSONResponse(
+            {
+                "success": False,
+                "auth_required": True,
+                "error": "Please sign in or create an account to manage attached documents.",
+            },
+            status_code=401,
+        )
     try:
-        status = AttachedDocumentStore.get_store().clear_document()
+        slot_key = slot_key_for_user(user["id"]) or "default"
+        status = AttachedDocumentStore.get_store().clear_document(slot_key=slot_key)
         return JSONResponse({"success": True, **status})
     except Exception as caught_fault:
         return JSONResponse({"success": False, "error": str(caught_fault)}, status_code=500)
 
 
 async def toggle_document_mode_action(incoming_call):
+    user = resolve_user_from_request(incoming_call)
+    if not user:
+        return JSONResponse(
+            {
+                "success": False,
+                "auth_required": True,
+                "error": "Please sign in or create an account to toggle attached document mode.",
+            },
+            status_code=401,
+        )
     try:
         payload_dict = await _read_json_dict(incoming_call)
         enabled = _parse_bool_flag(payload_dict.get("enabled"), default=False)
-        status = AttachedDocumentStore.get_store().set_use_document(enabled)
+        slot_key = slot_key_for_user(user["id"]) or "default"
+        status = AttachedDocumentStore.get_store().set_use_document(enabled, slot_key=slot_key)
         return JSONResponse({"success": True, **status})
     except ValueError as validation_err:
         return JSONResponse({"success": False, "error": str(validation_err)}, status_code=400)
@@ -502,12 +769,23 @@ async def browser_agent_stream(incoming_call):
         browser_mode = "cloud"
 
     effective_background = False if browser_mode == "attached" else is_background
+    user = resolve_user_from_request(incoming_call)
+    user_id = user["id"] if user else None
+    doc_slot_key = slot_key_for_user(user_id)
+
     use_doc_param = incoming_call.query_params.get("use_document")
     doc_id_param = (incoming_call.query_params.get("doc_id") or "").strip() or None
     doc_store = AttachedDocumentStore.get_store()
     run_use_document = (use_doc_param or "false").lower() == "true"
-    if use_doc_param is not None:
-        doc_store.set_use_document(run_use_document)
+
+    if run_use_document and not doc_slot_key:
+        async def _auth_doc_stream():
+            yield f"data: {json.dumps({'type': 'error', 'text': 'Please sign in or create an account to attach and use documents.'})}\n\n"
+            yield f"data: {json.dumps({'type': 'done'})}\n\n"
+        return StreamingResponse(_auth_doc_stream(), media_type="text/event-stream")
+
+    if use_doc_param is not None and doc_slot_key:
+        doc_store.set_use_document(run_use_document, slot_key=doc_slot_key)
 
     if not goal_directive:
         async def _missing_goal_stream():
@@ -515,7 +793,11 @@ async def browser_agent_stream(incoming_call):
             yield f"data: {json.dumps({'type': 'done'})}\n\n"
         return StreamingResponse(_missing_goal_stream(), media_type="text/event-stream")
 
-    active_doc = doc_store.get_active_document(expected_doc_id=doc_id_param) if run_use_document else None
+    active_doc = (
+        doc_store.get_active_document(expected_doc_id=doc_id_param, slot_key=doc_slot_key)
+        if (run_use_document and doc_slot_key)
+        else None
+    )
     if run_use_document and active_doc is None:
         async def _missing_doc_stream():
             yield f"data: {json.dumps({'type': 'error', 'text': 'Attached document mode is ON, but no .txt or .md document is currently uploaded. Please upload a document or turn the toggle OFF.'})}\n\n"
@@ -573,8 +855,10 @@ async def browser_agent_stream(incoming_call):
     hook_state = {"ever_toggled": False}
 
     def _live_doc_context_hook() -> Optional[str]:
-        current_enabled = doc_store.is_enabled()
-        snapshot = doc_store.get_document_snapshot() if current_enabled else None
+        if not doc_slot_key:
+            return None
+        current_enabled = doc_store.is_enabled(slot_key=doc_slot_key)
+        snapshot = doc_store.get_document_snapshot(slot_key=doc_slot_key) if current_enabled else None
         current_doc_id = snapshot["doc_id"] if snapshot else None
         if current_enabled != run_use_document:
             hook_state["ever_toggled"] = True
@@ -760,6 +1044,8 @@ async def browser_agent_stream(incoming_call):
                     )
                     verification_controller = build_verification_controller(
                         include_document_tools=True,
+                        expected_doc_id=doc_id_param,
+                        slot_key=doc_slot_key or "default",
                     )
                     system_extension = build_document_guided_directives(
                         BROWSER_SPEED_DIRECTIVES,
@@ -767,7 +1053,9 @@ async def browser_agent_stream(incoming_call):
                         active_doc["content"],
                     )
                 else:
-                    verification_controller = build_verification_controller()
+                    verification_controller = build_verification_controller(
+                        slot_key=doc_slot_key or "default",
+                    )
                     system_extension = BROWSER_SPEED_DIRECTIVES
 
                 default_reasoning = "low" if is_serverless_environment() else "medium"
@@ -850,10 +1138,11 @@ async def browser_agent_stream(incoming_call):
                     await asyncio.wait_for(manager_handle.terminate_session(), timeout=5.0)
                 except Exception:
                     pass
-                try:
-                    TaskHistoryDatabase.record_task(goal_directive, False)
-                except Exception as history_fault:
-                    service_logger.warning(f"Could not record stopped task history: {history_fault}")
+                if user_id:
+                    try:
+                        TaskHistoryDatabase.record_task(goal_directive, False, user_id=user_id)
+                    except Exception as history_fault:
+                        service_logger.warning(f"Could not record stopped task history: {history_fault}")
                 yield f"data: {json.dumps({'type': 'stopped', 'text': 'Task and browser agent stopped by user.'})}\n\n"
                 return
 
@@ -867,10 +1156,11 @@ async def browser_agent_stream(incoming_call):
                 if worker_tail:
                     extracted_text = f"{extracted_text}\n\nWorker log:\n```\n{worker_tail}\n```"
 
-            try:
-                TaskHistoryDatabase.record_task(goal_directive, is_healthy)
-            except Exception as history_fault:
-                service_logger.warning(f"Could not record history: {history_fault}")
+            if user_id:
+                try:
+                    TaskHistoryDatabase.record_task(goal_directive, is_healthy, user_id=user_id)
+                except Exception as history_fault:
+                    service_logger.warning(f"Could not record history: {history_fault}")
 
             raw_error_detail = getattr(loop_outcome, "error", None) or extracted_text
             yield f"data: {json.dumps({'type': 'result', 'text': extracted_text, 'success': is_healthy, 'is_api_limit': not is_healthy and bool(analyze_provider_exception(raw_error_detail))})}\n\n"
@@ -882,10 +1172,11 @@ async def browser_agent_stream(incoming_call):
                 await asyncio.wait_for(manager_handle.terminate_session(), timeout=5.0)
             except Exception:
                 pass
-            try:
-                TaskHistoryDatabase.record_task(goal_directive, False)
-            except Exception:
-                pass
+            if user_id:
+                try:
+                    TaskHistoryDatabase.record_task(goal_directive, False, user_id=user_id)
+                except Exception:
+                    pass
             yield f"data: {json.dumps({'type': 'stopped', 'text': 'Task and browser agent stopped by user.'})}\n\n"
 
         except Exception as caught_fault:
@@ -894,16 +1185,18 @@ async def browser_agent_stream(incoming_call):
                     await asyncio.wait_for(manager_handle.terminate_session(), timeout=5.0)
                 except Exception:
                     pass
-                try:
-                    TaskHistoryDatabase.record_task(goal_directive, False)
-                except Exception:
-                    pass
+                if user_id:
+                    try:
+                        TaskHistoryDatabase.record_task(goal_directive, False, user_id=user_id)
+                    except Exception:
+                        pass
                 yield f"data: {json.dumps({'type': 'stopped', 'text': 'Task and browser agent stopped by user.'})}\n\n"
             else:
-                try:
-                    TaskHistoryDatabase.record_task(goal_directive, False)
-                except Exception:
-                    pass
+                if user_id:
+                    try:
+                        TaskHistoryDatabase.record_task(goal_directive, False, user_id=user_id)
+                    except Exception:
+                        pass
                 guidance = (
                     format_browser_connection_guidance(caught_fault, target_browser=requested_browser_id)
                     if browser_mode == "attached"
@@ -944,6 +1237,12 @@ async def browser_agent_stream(incoming_call):
                 missing_info_coordinator.register_listener(None)
                 missing_info_coordinator.reset()
                 doc_store.register_toggle_listener(None)
+            if doc_slot_key and doc_store.get_status(slot_key=doc_slot_key).get("has_document"):
+                try:
+                    doc_store.clear_document(slot_key=doc_slot_key)
+                    yield f"data: {json.dumps({'type': 'document_consumed', 'cleared': True})}\n\n"
+                except Exception:
+                    pass
             task_coordinator.finish_run(run_id)
             agent_logger_handle.removeHandler(collector_broker)
             yield f"data: {json.dumps({'type': 'done'})}\n\n"
@@ -1041,8 +1340,11 @@ async def extension_step_action(incoming_call):
     except ValueError as exc:
         return JSONResponse({"status": "error", "error": str(exc)}, status_code=400)
 
+    user = resolve_user_from_request(incoming_call)
+    user_id = user["id"] if user else None
+
     try:
-        result = await plan_extension_step(body)
+        result = await plan_extension_step(body, user_id=user_id)
         status_code = 200 if result.get("status") == "ok" else 400
         if status_code == 400 and "provider key" in str(result.get("error", "")).lower():
             status_code = 503
@@ -1151,6 +1453,13 @@ def build_server_app():
         Route("/live-loading", render_live_loading_page, methods=["GET"]),
         Route("/media/brand_mark.png", serve_brand_mark, methods=["GET"]),
         Route("/logo.png", serve_brand_mark, methods=["GET"]),
+        Route("/api/auth/me", auth_me_action, methods=["GET"]),
+        Route("/api/auth/signup", auth_signup_action, methods=["POST"]),
+        Route("/api/auth/login", auth_login_action, methods=["POST"]),
+        Route("/api/auth/logout", auth_logout_action, methods=["POST"]),
+        Route("/api/auth/google/start", auth_google_start_action, methods=["GET"]),
+        Route("/api/auth/google/callback", auth_google_callback_action, methods=["GET"]),
+        Route("/api/chat/history", get_chat_history_action, methods=["GET"]),
         Route("/api/run", browser_agent_stream, methods=["GET"]),
         Route("/api/stop", stop_browser_task_action, methods=["POST"]),
         Route("/api/resume-verification", resume_verification_action, methods=["POST"]),

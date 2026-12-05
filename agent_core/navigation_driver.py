@@ -290,8 +290,10 @@ class TaskExecutionCoordinator:
 def build_verification_controller(
     include_document_tools: bool = False,
     expected_doc_id: Optional[str] = None,
+    slot_key: str = "default",
 ) -> Controller:
     controller = Controller()
+    resolved_slot = (slot_key or "default").strip() or "default"
 
     @controller.action(
         description=(
@@ -302,7 +304,7 @@ def build_verification_controller(
         )
     )
     async def pause_for_human_verification(reason: str = "CAPTCHA or security challenge detected") -> str:
-        if (reason or "").strip().startswith("MISSING_DOC_INFO:") and AttachedDocumentStore.get_store().is_enabled():
+        if (reason or "").strip().startswith("MISSING_DOC_INFO:") and AttachedDocumentStore.get_store().is_enabled(slot_key=resolved_slot):
             missing = reason.split(":", 1)[1].strip()
             return await MissingInfoCoordinator.get_coordinator().pause_for_missing_info(missing_fields=missing)
         coordinator = HumanVerificationCoordinator.get_coordinator()
@@ -317,12 +319,12 @@ def build_verification_controller(
         )
         async def read_attached_document() -> str:
             store = AttachedDocumentStore.get_store()
-            if not store.is_enabled():
+            if not store.is_enabled(slot_key=resolved_slot):
                 return (
                     "Attached document mode is currently OFF. Do NOT use any attached document; "
                     "fill remaining fields normally based on the task message."
                 )
-            doc = store.get_active_document(expected_doc_id=expected_doc_id)
+            doc = store.get_active_document(expected_doc_id=expected_doc_id, slot_key=resolved_slot)
             if not doc:
                 return "No attached document is currently loaded."
             return f"Attached file: {doc['filename']}\n\n{doc['content']}"
@@ -336,7 +338,7 @@ def build_verification_controller(
         )
         async def pause_for_missing_document_info(missing_fields: str = "", details: str = "") -> str:
             store = AttachedDocumentStore.get_store()
-            if not store.is_enabled():
+            if not store.is_enabled(slot_key=resolved_slot):
                 return (
                     "Attached document mode is currently OFF; do not pause for missing document info and "
                     "proceed normally based on the task message."

@@ -175,9 +175,24 @@ class TestBugFixesRegression(unittest.TestCase):
         self.assertEqual(null_key_resp.status_code, 200)
         self.assertFalse(null_key_resp.json()["success"])
 
-        str_toggle = client.post("/api/document/toggle", json={"enabled": "false"})
-        self.assertEqual(str_toggle.status_code, 200)
-        self.assertFalse(str_toggle.json()["use_document"])
+        unauth_toggle = client.post("/api/document/toggle", json={"enabled": "false"})
+        self.assertEqual(unauth_toggle.status_code, 401)
+
+        orig_db = TaskHistoryDatabase.DB_PATH
+        with tempfile.TemporaryDirectory() as td:
+            TaskHistoryDatabase.DB_PATH = Path(td) / "bugfix_reg_test.db"
+            TaskHistoryDatabase.initialize()
+            try:
+                signup = client.post(
+                    "/api/auth/signup",
+                    json={"name": "Regression User", "email": "reguser1@gmail.com", "password": "Password123"},
+                )
+                self.assertEqual(signup.status_code, 201)
+                str_toggle = client.post("/api/document/toggle", json={"enabled": "false"})
+                self.assertEqual(str_toggle.status_code, 200)
+                self.assertFalse(str_toggle.json()["use_document"])
+            finally:
+                TaskHistoryDatabase.DB_PATH = orig_db
 
         with patch("agent_core.navigation_driver.find_browser_devtools_port", return_value=None), \
              patch("agent_core.navigation_driver.is_browser_running", return_value=True):

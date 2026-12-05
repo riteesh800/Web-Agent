@@ -3,6 +3,7 @@ import json
 import os
 import shutil
 import subprocess
+import tempfile
 import time
 import unittest
 import zipfile
@@ -13,6 +14,7 @@ from pydantic_ai.messages import BinaryContent, ModelResponse, TextPart
 from pydantic_ai.models import Model
 from starlette.testclient import TestClient
 
+from agent_core.document_context import AttachedDocumentStore
 from agent_core.extension_planner import (
     _extract_balanced_json,
     _normalize_actions,
@@ -20,6 +22,7 @@ from agent_core.extension_planner import (
 )
 from agent_core.provider_failover import ProviderSlot, ResilientModelBridge
 from backend.gateway import build_server_app
+from core_config.history_db import TaskHistoryDatabase
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -144,28 +147,42 @@ class TestExtensionPlannerAndEndpoint(unittest.TestCase):
 
         bridge.request = fake_request
 
-        client = TestClient(build_server_app())
-        with patch("agent_core.extension_planner.construct_agent_llm", return_value=bridge):
-            res = client.post(
-                "/api/extension/step",
-                json={
-                    "task": "Search Amazon for smartphones",
-                    "step": 1,
-                    "max_steps": 15,
-                    "observation": {
-                        "url": "https://www.amazon.com/",
-                        "title": "Amazon.com",
-                        "inputs": [{"id": "in_1", "tag": "input", "type": "text", "label": "Search Amazon", "value": ""}],
-                        "items": [],
-                        "text_excerpt": "Amazon homepage",
-                    },
-                    "screenshot_base64": "aGVsbG8=",
-                    "screenshot_mime": "image/jpeg",
-                    "document": {"enabled": True, "name": "profile.txt", "content": "Full Name: Alex Rivera"},
-                    "cooldown_providers": {"gemini": 30.0},
-                    "switch_count": 1,
-                },
-            )
+        orig_db = TaskHistoryDatabase.DB_PATH
+        with tempfile.TemporaryDirectory() as td:
+            TaskHistoryDatabase.DB_PATH = Path(td) / "ext_step_test.db"
+            AttachedDocumentStore.get_store().reset()
+            try:
+                client = TestClient(build_server_app())
+                signup = client.post(
+                    "/api/auth/signup",
+                    json={"name": "Ext User", "email": "extuser1@gmail.com", "password": "Password123"},
+                )
+                self.assertEqual(signup.status_code, 201)
+
+                with patch("agent_core.extension_planner.construct_agent_llm", return_value=bridge):
+                    res = client.post(
+                        "/api/extension/step",
+                        json={
+                            "task": "Search Amazon for smartphones",
+                            "step": 1,
+                            "max_steps": 15,
+                            "observation": {
+                                "url": "https://www.amazon.com/",
+                                "title": "Amazon.com",
+                                "inputs": [{"id": "in_1", "tag": "input", "type": "text", "label": "Search Amazon", "value": ""}],
+                                "items": [],
+                                "text_excerpt": "Amazon homepage",
+                            },
+                            "screenshot_base64": "aGVsbG8=",
+                            "screenshot_mime": "image/jpeg",
+                            "document": {"enabled": True, "name": "profile.txt", "content": "Full Name: Alex Rivera"},
+                            "cooldown_providers": {"gemini": 30.0},
+                            "switch_count": 1,
+                        },
+                    )
+            finally:
+                TaskHistoryDatabase.DB_PATH = orig_db
+                AttachedDocumentStore.get_store().reset()
 
         self.assertEqual(res.status_code, 200, res.text)
         body = res.json()

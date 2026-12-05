@@ -101,22 +101,28 @@ class SupabaseStore:
     # Task History
     # ------------------------------------------------------------------
     @classmethod
-    def record_task(cls, task_text: str, succeeded: bool) -> None:
+    def record_task(cls, task_text: str, succeeded: bool, user_id: Optional[str] = None) -> None:
         cleaned = (task_text or "").strip()
         if not cleaned:
             return
+        body: Dict[str, Any] = {"task": cleaned, "succeeded": bool(succeeded)}
+        if user_id:
+            body["user_id"] = user_id
         cls._request(
             "POST",
             "task_history",
-            json_body={"task": cleaned, "succeeded": bool(succeeded)},
+            json_body=body,
             prefer="return=minimal",
         )
-        # Keep only the latest 10 rows
-        rows = cls._request(
-            "GET",
-            "task_history",
-            params={"select": "id", "order": "id.desc", "offset": "10", "limit": "50"},
-        )
+        # Keep only the latest 10 rows per user (permanently delete 11th+ row)
+        query_params: Dict[str, str] = {
+            "select": "id",
+            "order": "id.desc",
+            "offset": "10",
+            "limit": "50",
+            "user_id": f"eq.{user_id}" if user_id else "is.null",
+        }
+        rows = cls._request("GET", "task_history", params=query_params)
         if isinstance(rows, list) and rows:
             stale_ids = ",".join(str(r["id"]) for r in rows if "id" in r)
             if stale_ids:
@@ -127,22 +133,21 @@ class SupabaseStore:
                 )
 
     @classmethod
-    def get_recent_tasks(cls, limit: int = 10) -> List[Dict[str, Any]]:
+    def get_recent_tasks(cls, limit: int = 10, user_id: Optional[str] = None) -> List[Dict[str, Any]]:
         safe_limit = max(1, int(limit))
-        rows = cls._request(
-            "GET",
-            "task_history",
-            params={
-                "select": "id,task,succeeded,created_at",
-                "order": "id.desc",
-                "limit": str(safe_limit),
-            },
-        )
+        params: Dict[str, str] = {
+            "select": "id,user_id,task,succeeded,created_at",
+            "order": "id.desc",
+            "limit": str(safe_limit),
+            "user_id": f"eq.{user_id}" if user_id else "is.null",
+        }
+        rows = cls._request("GET", "task_history", params=params)
         if not isinstance(rows, list):
             return []
         return [
             {
                 "id": row.get("id"),
+                "user_id": row.get("user_id"),
                 "task": row.get("task", ""),
                 "succeeded": bool(row.get("succeeded")),
                 "created_at": row.get("created_at"),
@@ -151,8 +156,149 @@ class SupabaseStore:
         ]
 
     @classmethod
-    def clear_tasks(cls) -> None:
-        cls._request("DELETE", "task_history", params={"id": "gte.0"})
+    def clear_tasks(cls, user_id: Optional[str] = None) -> None:
+        params = {"user_id": f"eq.{user_id}"} if user_id else {"id": "gte.0"}
+        cls._request("DELETE", "task_history", params=params)
+
+    # ------------------------------------------------------------------
+    # Chat History (Per-User Top 10, 11th+ Permanently Deleted)
+    # ------------------------------------------------------------------
+    @classmethod
+    def record_chat_message(cls, *, user_id: str, role: str, message: str) -> None:
+        clean_user = (user_id or "").strip()
+        clean_msg = (message or "").strip()
+        clean_role = (role or "user").strip().lower()
+        if not clean_user or not clean_msg:
+            return
+        cls._request(
+            "POST",
+            "chat_history",
+            json_body={"user_id": clean_user, "role": clean_role, "message": clean_msg},
+            prefer="return=minimal",
+        )
+        rows = cls._request(
+            "GET",
+            "chat_history",
+            params={
+                "select": "id",
+                "user_id": f"eq.{clean_user}",
+                "order": "id.desc",
+                "offset": "10",
+                "limit": "50",
+            },
+        )
+        if isinstance(rows, list) and rows:
+            stale_ids = ",".join(str(r["id"]) for r in rows if "id" in r)
+            if stale_ids:
+                cls._request("DELETE", "chat_history", params={"id": f"in.({stale_ids})"})
+
+    @classmethod
+    def get_recent_chat_messages(cls, *, user_id: str, limit: int = 10) -> List[Dict[str, Any]]:
+        clean_user = (user_id or "").strip()
+        if not clean_user:
+            return []
+        rows = cls._request(
+            "GET",
+            "chat_history",
+            params={
+                "select": "id,role,message,created_at",
+                "user_id": f"eq.{clean_user}",
+                "order": "id.desc",
+                "limit": str(max(1, min(10, int(limit)))),
+            },
+        )
+        if not isinstance(rows, list):
+            return []
+        ordered = list(reversed(rows))
+        return [
+            {
+                "id": row.get("id"),
+                "role": row.get("role", "user"),
+                "text": row.get("message", ""),
+                "created_at": row.get("created_at"),
+            }
+            for row in ordered
+        ]
+
+    @classmethod
+    def clear_chat_history(cls, *, user_id: str) -> None:
+        clean_user = (user_id or "").strip()
+        if not clean_user:
+            return
+        cls._request("DELETE", "chat_history", params={"user_id": f"eq.{clean_user}"})
+
+    # ------------------------------------------------------------------
+    # Users (Email/Password & Google OAuth)
+    # ------------------------------------------------------------------
+    @classmethod
+    def create_user(cls, user_row: Dict[str, Any]) -> Dict[str, Any]:
+        rows = cls._request(
+            "POST",
+            "users",
+            json_body=user_row,
+            prefer="return=representation",
+        )
+        if isinstance(rows, list) and rows:
+            return rows[0]
+        return user_row
+
+    @classmethod
+    def get_user_by_email(cls, email: str) -> Optional[Dict[str, Any]]:
+        clean_email = (email or "").strip().lower()
+        if not clean_email:
+            return None
+        rows = cls._request(
+            "GET",
+            "users",
+            params={"select": "*", "email": f"eq.{clean_email}", "limit": "1"},
+        )
+        if isinstance(rows, list) and rows:
+            return rows[0]
+        return None
+
+    @classmethod
+    def get_user_by_google_sub(cls, google_sub: str) -> Optional[Dict[str, Any]]:
+        clean_sub = (google_sub or "").strip()
+        if not clean_sub:
+            return None
+        rows = cls._request(
+            "GET",
+            "users",
+            params={"select": "*", "google_sub": f"eq.{clean_sub}", "limit": "1"},
+        )
+        if isinstance(rows, list) and rows:
+            return rows[0]
+        return None
+
+    @classmethod
+    def get_user_by_id(cls, user_id: str) -> Optional[Dict[str, Any]]:
+        clean_id = (user_id or "").strip()
+        if not clean_id:
+            return None
+        rows = cls._request(
+            "GET",
+            "users",
+            params={"select": "*", "id": f"eq.{clean_id}", "limit": "1"},
+        )
+        if isinstance(rows, list) and rows:
+            return rows[0]
+        return None
+
+    @classmethod
+    def update_user(cls, user_id: str, fields: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        clean_id = (user_id or "").strip()
+        if not clean_id or not fields:
+            return None
+        rows = cls._request(
+            "PATCH",
+            "users",
+            params={"id": f"eq.{clean_id}"},
+            json_body=fields,
+            prefer="return=representation",
+        )
+        if isinstance(rows, list) and rows:
+            return rows[0]
+        return None
 
     # ------------------------------------------------------------------
     # Handoff History
@@ -331,3 +477,12 @@ class SupabaseStore:
         if not isinstance(rows, list) or not rows:
             return None
         return rows[0]
+
+    @classmethod
+    def delete_attached_document(cls, slot_key: str = "default") -> None:
+        clean_slot = (slot_key or "default").strip() or "default"
+        cls._request(
+            "DELETE",
+            "attached_documents",
+            params={"slot_key": f"eq.{clean_slot}"},
+        )

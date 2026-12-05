@@ -54,11 +54,45 @@ class TaskHistoryDatabase:
                     conn.execute("""
                         CREATE TABLE IF NOT EXISTS task_history (
                             id INTEGER PRIMARY KEY AUTOINCREMENT,
+                            user_id TEXT,
                             task TEXT NOT NULL,
                             succeeded BOOLEAN NOT NULL,
                             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                         )
                     """)
+                    cols = {row[1] for row in conn.execute("PRAGMA table_info(task_history)").fetchall()}
+                    if "user_id" not in cols:
+                        conn.execute("ALTER TABLE task_history ADD COLUMN user_id TEXT")
+                    conn.execute("CREATE INDEX IF NOT EXISTS idx_task_history_user ON task_history (user_id, id DESC)")
+
+                    conn.execute("""
+                        CREATE TABLE IF NOT EXISTS chat_history (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT,
+                            user_id TEXT NOT NULL,
+                            role TEXT NOT NULL,
+                            message TEXT NOT NULL,
+                            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                        )
+                    """)
+                    conn.execute("CREATE INDEX IF NOT EXISTS idx_chat_history_user ON chat_history (user_id, id DESC)")
+
+                    conn.execute("""
+                        CREATE TABLE IF NOT EXISTS users (
+                            id TEXT PRIMARY KEY,
+                            email TEXT NOT NULL UNIQUE,
+                            name TEXT NOT NULL,
+                            password_hash TEXT,
+                            google_sub TEXT UNIQUE,
+                            auth_provider TEXT NOT NULL DEFAULT 'password',
+                            email_verified BOOLEAN NOT NULL DEFAULT 0,
+                            avatar_url TEXT,
+                            failed_login_count INTEGER NOT NULL DEFAULT 0,
+                            locked_until TEXT,
+                            created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                            last_login_at TEXT
+                        )
+                    """)
+
                     conn.execute("""
                         CREATE TABLE IF NOT EXISTS handoff_history (
                             run_key TEXT PRIMARY KEY,
@@ -168,13 +202,13 @@ class TaskHistoryDatabase:
                 }
 
     @classmethod
-    def record_task(cls, task_text: str, succeeded: bool):
+    def record_task(cls, task_text: str, succeeded: bool, user_id: Optional[str] = None):
         cleaned_task = (task_text or "").strip()
         if not cleaned_task:
             return
         if cls._use_supabase():
             try:
-                SupabaseStore.record_task(cleaned_task, succeeded)
+                SupabaseStore.record_task(cleaned_task, succeeded, user_id=user_id)
                 return
             except Exception as exc:
                 _history_logger.warning(f"Supabase record_task fallback to SQLite: {exc}")
@@ -183,36 +217,58 @@ class TaskHistoryDatabase:
             with contextlib.closing(cls._get_connection()) as conn:
                 with conn:
                     conn.execute(
-                        "INSERT INTO task_history (task, succeeded) VALUES (?, ?)",
-                        (cleaned_task, 1 if succeeded else 0),
+                        "INSERT INTO task_history (user_id, task, succeeded) VALUES (?, ?, ?)",
+                        (user_id, cleaned_task, 1 if succeeded else 0),
                     )
-                    # Permanently forget any records beyond the latest 10
-                    conn.execute("""
-                        DELETE FROM task_history 
-                        WHERE id NOT IN (
-                            SELECT id FROM task_history ORDER BY id DESC LIMIT 10
+                    # Permanently forget any records beyond the latest 10 for this scope
+                    if user_id:
+                        conn.execute(
+                            """
+                            DELETE FROM task_history
+                            WHERE user_id = ?
+                              AND id NOT IN (
+                                  SELECT id FROM task_history WHERE user_id = ? ORDER BY id DESC LIMIT 10
+                              )
+                            """,
+                            (user_id, user_id),
                         )
-                    """)
+                    else:
+                        conn.execute(
+                            """
+                            DELETE FROM task_history
+                            WHERE user_id IS NULL
+                              AND id NOT IN (
+                                  SELECT id FROM task_history WHERE user_id IS NULL ORDER BY id DESC LIMIT 10
+                              )
+                            """
+                        )
 
     @classmethod
-    def get_recent_tasks(cls, limit: int = 10) -> List[Dict[str, Any]]:
+    def get_recent_tasks(cls, limit: int = 10, user_id: Optional[str] = None) -> List[Dict[str, Any]]:
         safe_limit = max(1, int(limit))
         if cls._use_supabase():
             try:
-                return SupabaseStore.get_recent_tasks(limit=safe_limit)
+                return SupabaseStore.get_recent_tasks(limit=safe_limit, user_id=user_id)
             except Exception as exc:
                 _history_logger.warning(f"Supabase get_recent_tasks fallback to SQLite: {exc}")
         with cls._db_lock:
             cls.initialize()
             with contextlib.closing(cls._get_connection()) as conn:
-                cursor = conn.execute(
-                    "SELECT id, task, succeeded, created_at FROM task_history ORDER BY id DESC LIMIT ?",
-                    (safe_limit,),
-                )
+                if user_id:
+                    cursor = conn.execute(
+                        "SELECT id, user_id, task, succeeded, created_at FROM task_history WHERE user_id = ? ORDER BY id DESC LIMIT ?",
+                        (user_id, safe_limit),
+                    )
+                else:
+                    cursor = conn.execute(
+                        "SELECT id, user_id, task, succeeded, created_at FROM task_history WHERE user_id IS NULL ORDER BY id DESC LIMIT ?",
+                        (safe_limit,),
+                    )
                 rows = cursor.fetchall()
                 return [
                     {
                         "id": row["id"],
+                        "user_id": row["user_id"],
                         "task": row["task"],
                         "succeeded": bool(row["succeeded"]),
                         "created_at": row["created_at"],
@@ -221,10 +277,10 @@ class TaskHistoryDatabase:
                 ]
 
     @classmethod
-    def clear_all(cls):
+    def clear_all(cls, user_id: Optional[str] = None):
         if cls._use_supabase():
             try:
-                SupabaseStore.clear_tasks()
+                SupabaseStore.clear_tasks(user_id=user_id)
                 return
             except Exception as exc:
                 _history_logger.warning(f"Supabase clear_all fallback to SQLite: {exc}")
@@ -232,4 +288,225 @@ class TaskHistoryDatabase:
             cls.initialize()
             with contextlib.closing(cls._get_connection()) as conn:
                 with conn:
-                    conn.execute("DELETE FROM task_history")
+                    if user_id:
+                        conn.execute("DELETE FROM task_history WHERE user_id = ?", (user_id,))
+                    else:
+                        conn.execute("DELETE FROM task_history")
+
+
+class ChatHistoryDatabase:
+    """Isolated per-user AI Chat history capped strictly at the latest 10 messages."""
+
+    @classmethod
+    def record_turn(cls, *, user_id: str, user_message: str, assistant_reply: str) -> None:
+        cls.record_message(user_id=user_id, role="user", message=user_message)
+        cls.record_message(user_id=user_id, role="assistant", message=assistant_reply)
+
+    @classmethod
+    def record_message(cls, *, user_id: str, role: str, message: str) -> None:
+        clean_uid = (user_id or "").strip()
+        clean_msg = (message or "").strip()
+        clean_role = (role or "user").strip().lower()
+        if not clean_uid or not clean_msg:
+            return
+        if TaskHistoryDatabase._use_supabase():
+            try:
+                SupabaseStore.record_chat_message(user_id=clean_uid, role=clean_role, message=clean_msg)
+                return
+            except Exception as exc:
+                _history_logger.warning(f"Supabase record_chat_message fallback to SQLite: {exc}")
+        with TaskHistoryDatabase._db_lock:
+            TaskHistoryDatabase.initialize()
+            with contextlib.closing(TaskHistoryDatabase._get_connection()) as conn:
+                with conn:
+                    conn.execute(
+                        "INSERT INTO chat_history (user_id, role, message) VALUES (?, ?, ?)",
+                        (clean_uid, clean_role, clean_msg),
+                    )
+                    conn.execute(
+                        """
+                        DELETE FROM chat_history
+                        WHERE user_id = ?
+                          AND id NOT IN (
+                              SELECT id FROM chat_history WHERE user_id = ? ORDER BY id DESC LIMIT 10
+                          )
+                        """,
+                        (clean_uid, clean_uid),
+                    )
+
+    @classmethod
+    def get_recent_messages(cls, *, user_id: str, limit: int = 10) -> List[Dict[str, Any]]:
+        clean_uid = (user_id or "").strip()
+        if not clean_uid:
+            return []
+        safe_limit = max(1, min(10, int(limit)))
+        if TaskHistoryDatabase._use_supabase():
+            try:
+                return SupabaseStore.get_recent_chat_messages(user_id=clean_uid, limit=safe_limit)
+            except Exception as exc:
+                _history_logger.warning(f"Supabase get_recent_chat_messages fallback to SQLite: {exc}")
+        with TaskHistoryDatabase._db_lock:
+            TaskHistoryDatabase.initialize()
+            with contextlib.closing(TaskHistoryDatabase._get_connection()) as conn:
+                rows = conn.execute(
+                    "SELECT id, role, message, created_at FROM chat_history WHERE user_id = ? ORDER BY id DESC LIMIT ?",
+                    (clean_uid, safe_limit),
+                ).fetchall()
+                return [
+                    {
+                        "id": row["id"],
+                        "role": row["role"],
+                        "text": row["message"],
+                        "created_at": row["created_at"],
+                    }
+                    for row in reversed(rows)
+                ]
+
+    @classmethod
+    def clear_user_history(cls, *, user_id: str) -> None:
+        clean_uid = (user_id or "").strip()
+        if not clean_uid:
+            return
+        if TaskHistoryDatabase._use_supabase():
+            try:
+                SupabaseStore.clear_chat_history(user_id=clean_uid)
+                return
+            except Exception as exc:
+                _history_logger.warning(f"Supabase clear_chat_history fallback to SQLite: {exc}")
+        with TaskHistoryDatabase._db_lock:
+            TaskHistoryDatabase.initialize()
+            with contextlib.closing(TaskHistoryDatabase._get_connection()) as conn:
+                with conn:
+                    conn.execute("DELETE FROM chat_history WHERE user_id = ?", (clean_uid,))
+
+
+class UserDatabase:
+    """User account persistence across Supabase (production) and SQLite (local/test)."""
+
+    @staticmethod
+    def _row_to_dict(row: Any) -> Optional[Dict[str, Any]]:
+        if not row:
+            return None
+        d = dict(row)
+        d["email_verified"] = bool(d.get("email_verified"))
+        d["failed_login_count"] = int(d.get("failed_login_count") or 0)
+        return d
+
+    @classmethod
+    def create_user(cls, user_row: Dict[str, Any]) -> Dict[str, Any]:
+        if TaskHistoryDatabase._use_supabase():
+            try:
+                return SupabaseStore.create_user(user_row)
+            except Exception as exc:
+                _history_logger.warning(f"Supabase create_user fallback to SQLite: {exc}")
+        with TaskHistoryDatabase._db_lock:
+            TaskHistoryDatabase.initialize()
+            with contextlib.closing(TaskHistoryDatabase._get_connection()) as conn:
+                with conn:
+                    conn.execute(
+                        """
+                        INSERT INTO users (id, email, name, password_hash, google_sub, auth_provider, email_verified, avatar_url, failed_login_count, locked_until, created_at, last_login_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP), ?)
+                        """,
+                        (
+                            user_row["id"],
+                            user_row["email"],
+                            user_row["name"],
+                            user_row.get("password_hash"),
+                            user_row.get("google_sub"),
+                            user_row.get("auth_provider", "password"),
+                            1 if user_row.get("email_verified") else 0,
+                            user_row.get("avatar_url"),
+                            int(user_row.get("failed_login_count") or 0),
+                            user_row.get("locked_until"),
+                            user_row.get("created_at"),
+                            user_row.get("last_login_at"),
+                        ),
+                    )
+                row = conn.execute("SELECT * FROM users WHERE id = ?", (user_row["id"],)).fetchone()
+                return cls._row_to_dict(row) or user_row
+
+    @classmethod
+    def get_by_email(cls, email: str) -> Optional[Dict[str, Any]]:
+        clean = (email or "").strip().lower()
+        if not clean:
+            return None
+        if TaskHistoryDatabase._use_supabase():
+            try:
+                return SupabaseStore.get_user_by_email(clean)
+            except Exception as exc:
+                _history_logger.warning(f"Supabase get_user_by_email fallback to SQLite: {exc}")
+        with TaskHistoryDatabase._db_lock:
+            TaskHistoryDatabase.initialize()
+            with contextlib.closing(TaskHistoryDatabase._get_connection()) as conn:
+                row = conn.execute("SELECT * FROM users WHERE email = ?", (clean,)).fetchone()
+                return cls._row_to_dict(row)
+
+    @classmethod
+    def get_by_google_sub(cls, google_sub: str) -> Optional[Dict[str, Any]]:
+        clean = (google_sub or "").strip()
+        if not clean:
+            return None
+        if TaskHistoryDatabase._use_supabase():
+            try:
+                return SupabaseStore.get_user_by_google_sub(clean)
+            except Exception as exc:
+                _history_logger.warning(f"Supabase get_user_by_google_sub fallback to SQLite: {exc}")
+        with TaskHistoryDatabase._db_lock:
+            TaskHistoryDatabase.initialize()
+            with contextlib.closing(TaskHistoryDatabase._get_connection()) as conn:
+                row = conn.execute("SELECT * FROM users WHERE google_sub = ?", (clean,)).fetchone()
+                return cls._row_to_dict(row)
+
+    @classmethod
+    def get_by_id(cls, user_id: str) -> Optional[Dict[str, Any]]:
+        clean = (user_id or "").strip()
+        if not clean:
+            return None
+        if TaskHistoryDatabase._use_supabase():
+            try:
+                return SupabaseStore.get_user_by_id(clean)
+            except Exception as exc:
+                _history_logger.warning(f"Supabase get_user_by_id fallback to SQLite: {exc}")
+        with TaskHistoryDatabase._db_lock:
+            TaskHistoryDatabase.initialize()
+            with contextlib.closing(TaskHistoryDatabase._get_connection()) as conn:
+                row = conn.execute("SELECT * FROM users WHERE id = ?", (clean,)).fetchone()
+                return cls._row_to_dict(row)
+
+    @classmethod
+    def update_user(cls, user_id: str, fields: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        clean_id = (user_id or "").strip()
+        if not clean_id or not fields:
+            return None
+        if TaskHistoryDatabase._use_supabase():
+            try:
+                return SupabaseStore.update_user(clean_id, fields)
+            except Exception as exc:
+                _history_logger.warning(f"Supabase update_user fallback to SQLite: {exc}")
+        allowed_cols = {
+            "name",
+            "password_hash",
+            "google_sub",
+            "auth_provider",
+            "email_verified",
+            "avatar_url",
+            "failed_login_count",
+            "locked_until",
+            "last_login_at",
+        }
+        filtered = {k: v for k, v in fields.items() if k in allowed_cols}
+        if not filtered:
+            return cls.get_by_id(clean_id)
+        with TaskHistoryDatabase._db_lock:
+            TaskHistoryDatabase.initialize()
+            assignments = ", ".join(f"{col} = ?" for col in filtered.keys())
+            values = [
+                (1 if v else 0) if col == "email_verified" else v
+                for col, v in filtered.items()
+            ] + [clean_id]
+            with contextlib.closing(TaskHistoryDatabase._get_connection()) as conn:
+                with conn:
+                    conn.execute(f"UPDATE users SET {assignments} WHERE id = ?", values)
+                row = conn.execute("SELECT * FROM users WHERE id = ?", (clean_id,)).fetchone()
+                return cls._row_to_dict(row)

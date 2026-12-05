@@ -85,6 +85,22 @@ class TestTaskHistory(unittest.TestCase):
         app = build_server_app()
         client = TestClient(app)
 
+        # Anonymous requests never save or recall history
+        anon_post = client.post("/api/history", json={"task": "Anonymous secret", "succeeded": True})
+        self.assertEqual(anon_post.status_code, 200)
+        self.assertFalse(anon_post.json()["success"])
+        self.assertTrue(anon_post.json()["auth_required"])
+        anon_get = client.get("/api/history")
+        self.assertEqual(anon_get.status_code, 200)
+        self.assertEqual(anon_get.json()["history"], [])
+
+        # Sign up / sign in to persist per-user history
+        signup = client.post(
+            "/api/auth/signup",
+            json={"name": "History User", "email": "histuser@gmail.com", "password": "Password123"},
+        )
+        self.assertEqual(signup.status_code, 201)
+
         # POST /api/history
         resp = client.post("/api/history", json={"task": "Search AI trends 2026", "succeeded": True})
         self.assertEqual(resp.status_code, 200)

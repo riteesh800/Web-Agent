@@ -17,6 +17,12 @@ let extensionVersion = '';
 let extensionActiveTabId = null;
 let activeRunMode = 'server';
 let sessionOverrideApiKeys = {};
+let currentAuthUser = null;
+let authStatusKnown = false;
+let googleOAuthEnabled = true;
+let authModalMode = 'login';
+let authPopupWindow = null;
+let firstOpenSetupAcknowledged = false;
 let unsupportedModalDismissed = false;
 let cloudPermissionsPromptShown = false;
 let cloudPermPopupGranted = false;
@@ -314,7 +320,9 @@ function onModalExtensionDownloadClicked() {
         feedback.textContent = `Downloading web-agent-extension.zip! Unzip it, open ${extPageUrl}, enable Developer mode, click "Load unpacked", select the folder, then refresh this tab.`;
         feedback.style.display = 'block';
     }
+    firstOpenSetupAcknowledged = true;
     safeStorageSet('web_agent_setup_ext_v1', '1');
+    syncAuthUi();
 }
 
 function openCloudPermissionsModal() {
@@ -335,10 +343,356 @@ function openCloudPermissionsModal() {
 
 function closeCloudPermissionsModal(markAck = false) {
     if (markAck) {
+        firstOpenSetupAcknowledged = true;
         safeStorageSet('web_agent_setup_ext_v1', '1');
     }
     const modal = document.getElementById('cloudPermissionsModal');
     if (modal) modal.style.display = 'none';
+    syncAuthUi();
+}
+
+function canShowAuthPrompt() {
+    if (currentAuthUser) return true;
+    const browser = detectedClientBrowser || detectClientBrowserSync();
+    if (browser && !browser.isTestSandbox && !browser.supported) {
+        return false;
+    }
+    if (!isRemoteHosted()) {
+        return true;
+    }
+    return Boolean(
+        extensionConnected
+        || cloudPermPopupGranted
+        || firstOpenSetupAcknowledged
+        || safeStorageGet('web_agent_setup_ext_v1') === '1'
+    );
+}
+
+function syncAuthUi() {
+    const area = document.getElementById('authHeaderArea');
+    const loginBtn = document.getElementById('btnOpenAuthModal');
+    const userPill = document.getElementById('authUserPill');
+    const avatarEl = document.getElementById('authUserAvatar');
+    const initialEl = document.getElementById('authUserInitial');
+    const nameEl = document.getElementById('authUserNameLabel');
+    const googleBtn = document.getElementById('btnContinueWithGoogle');
+
+    const visible = canShowAuthPrompt();
+    if (area) {
+        area.style.display = visible ? 'flex' : 'none';
+    }
+
+    if (currentAuthUser) {
+        if (loginBtn) loginBtn.style.display = 'none';
+        if (userPill) userPill.style.display = 'inline-flex';
+        const displayName = String(currentAuthUser.name || currentAuthUser.email || 'User');
+        if (nameEl) {
+            nameEl.textContent = displayName;
+            nameEl.title = `${displayName} (${currentAuthUser.email || ''})`;
+        }
+        if (avatarEl && initialEl) {
+            if (currentAuthUser.avatar_url) {
+                avatarEl.src = currentAuthUser.avatar_url;
+                avatarEl.style.display = 'inline-block';
+                initialEl.style.display = 'none';
+            } else {
+                avatarEl.style.display = 'none';
+                initialEl.style.display = 'inline-flex';
+                initialEl.textContent = displayName.trim().charAt(0).toUpperCase() || 'U';
+            }
+        }
+    } else {
+        if (userPill) userPill.style.display = 'none';
+        if (loginBtn) loginBtn.style.display = visible ? 'inline-flex' : 'none';
+    }
+
+    if (googleBtn) {
+        googleBtn.title = googleOAuthEnabled
+            ? 'Choose from signed-in Google accounts'
+            : 'Requires GOOGLE_OAUTH_CLIENT_ID & GOOGLE_OAUTH_CLIENT_SECRET on server';
+    }
+
+    const docLocked = Boolean(authStatusKnown && !currentAuthUser);
+    const lockBox = document.getElementById('documentAuthLockBox');
+    const dropZone = document.getElementById('documentDropZone');
+    const docToggle = document.getElementById('useAttachedDocToggle');
+    if (lockBox) lockBox.style.display = docLocked ? 'flex' : 'none';
+    if (dropZone) dropZone.style.display = docLocked ? 'none' : '';
+    if (docToggle) {
+        docToggle.disabled = docLocked;
+        if (docLocked) {
+            docToggle.checked = false;
+        }
+    }
+}
+
+function setAuthFeedback(message, isError = true) {
+    const box = document.getElementById('authFeedbackBox');
+    if (!box) return;
+    if (!message) {
+        box.style.display = 'none';
+        box.textContent = '';
+        return;
+    }
+    box.className = `api-feedback-msg ${isError ? 'api-feedback-error' : 'api-feedback-success'}`;
+    box.textContent = message;
+    box.style.display = 'block';
+}
+
+function switchAuthTab(mode = 'login') {
+    authModalMode = mode === 'signup' ? 'signup' : 'login';
+    const isSignup = authModalMode === 'signup';
+    const loginTab = document.getElementById('authTabLogin');
+    const signupTab = document.getElementById('authTabSignup');
+    const loginPanel = document.getElementById('authLoginPanel');
+    const signupPanel = document.getElementById('authSignupPanel');
+    const heading = document.getElementById('authModalHeading');
+
+    if (loginTab) loginTab.className = `auth-tab${!isSignup ? ' active' : ''}`;
+    if (signupTab) signupTab.className = `auth-tab${isSignup ? ' active' : ''}`;
+    if (loginPanel) loginPanel.style.display = isSignup ? 'none' : 'flex';
+    if (signupPanel) signupPanel.style.display = isSignup ? 'flex' : 'none';
+    if (heading) heading.textContent = isSignup ? 'Create Web Agent Account' : 'Sign In to Web Agent';
+    setAuthFeedback('', false);
+}
+
+function openAuthModal(mode = 'login') {
+    const browser = detectedClientBrowser || detectClientBrowserSync();
+    if (browser && !browser.isTestSandbox && !browser.supported) {
+        openUnsupportedBrowserModal(browser);
+        return;
+    }
+    const modal = document.getElementById('authModal');
+    switchAuthTab(mode);
+    if (modal) modal.style.display = 'block';
+    const focusEl = mode === 'signup'
+        ? document.getElementById('authSignupName')
+        : document.getElementById('authLoginEmail');
+    if (focusEl && typeof focusEl.focus === 'function') {
+        focusEl.focus();
+    }
+}
+
+function closeAuthModal() {
+    const modal = document.getElementById('authModal');
+    if (modal) modal.style.display = 'none';
+    setAuthFeedback('', false);
+}
+
+function toggleAuthPasswordVisibility(inputId, btn) {
+    const input = document.getElementById(inputId);
+    if (!input) return;
+    const isPassword = input.type === 'password';
+    input.type = isPassword ? 'text' : 'password';
+    if (btn) btn.textContent = isPassword ? 'Hide' : 'Show';
+}
+
+function clearDocumentAfterQuery(silentToast = false) {
+    const hadDoc = Boolean(attachedDocumentState.hasDocument || attachedDocumentState.useDocument);
+    attachedDocumentState = {
+        hasDocument: false,
+        docId: null,
+        filename: '',
+        sizeBytes: 0,
+        lineCount: 0,
+        fieldCount: 0,
+        preview: '',
+        rawContent: '',
+        useDocument: false,
+    };
+    const fileInput = document.getElementById('documentFileInput');
+    if (fileInput) fileInput.value = '';
+    clearDocumentUploadFeedback();
+    renderAttachedDocumentPanel();
+    if (hadDoc && !silentToast) {
+        showUiToast('Attached document permanently deleted after query completion.', 'success');
+    }
+}
+
+async function fetchChatHistory() {
+    if (!currentAuthUser) return;
+    const threadDisplay = document.getElementById('chatThreadDisplay');
+    if (!threadDisplay) return;
+    try {
+        const res = await fetch('/api/chat/history');
+        if (!res.ok) return;
+        const data = await res.json();
+        const messages = Array.isArray(data.messages) ? data.messages : [];
+        conversationHistoryRecords = [];
+        threadDisplay.innerHTML = '';
+        if (messages.length === 0) {
+            appendMessageBubble('ai', 'Ready. Ask anything.');
+            return;
+        }
+        messages.forEach((m) => {
+            const role = m.role === 'user' ? 'user' : 'ai';
+            const txt = String(m.text || '');
+            appendMessageBubble(role, txt);
+            conversationHistoryRecords.push({ role: m.role === 'user' ? 'user' : 'assistant', text: txt });
+        });
+    } catch (err) {
+        console.warn('Failed to fetch chat history:', err);
+    }
+}
+
+async function onAuthenticatedUserChanged(user) {
+    currentAuthUser = user || null;
+    authStatusKnown = true;
+    syncAuthUi();
+    if (currentAuthUser) {
+        await Promise.all([
+            fetchTaskHistory(),
+            fetchAttachedDocumentStatus(),
+            fetchChatHistory(),
+        ]);
+    } else {
+        conversationHistoryRecords = [];
+        const threadDisplay = document.getElementById('chatThreadDisplay');
+        if (threadDisplay) {
+            threadDisplay.innerHTML = '';
+            appendMessageBubble('ai', 'Ready. Ask anything.');
+        }
+        clearDocumentAfterQuery(true);
+        hideTaskHistory();
+    }
+}
+
+async function fetchAuthSession() {
+    try {
+        const res = await fetch('/api/auth/me');
+        if (!res.ok) {
+            authStatusKnown = true;
+            syncAuthUi();
+            return null;
+        }
+        const data = await res.json();
+        googleOAuthEnabled = data.google_oauth_enabled !== false;
+        currentAuthUser = data.authenticated && data.user ? data.user : null;
+        authStatusKnown = true;
+        syncAuthUi();
+        if (currentAuthUser) {
+            fetchChatHistory();
+        }
+        return currentAuthUser;
+    } catch (err) {
+        authStatusKnown = true;
+        syncAuthUi();
+        return null;
+    }
+}
+
+async function submitAuthLogin(evt) {
+    if (evt && typeof evt.preventDefault === 'function') evt.preventDefault();
+    const emailInput = document.getElementById('authLoginEmail');
+    const passwordInput = document.getElementById('authLoginPassword');
+    const submitBtn = document.getElementById('btnSubmitLogin');
+    const email = String(emailInput ? emailInput.value : '').trim();
+    const password = String(passwordInput ? passwordInput.value : '');
+
+    if (submitBtn) submitBtn.disabled = true;
+    setAuthFeedback('', false);
+    try {
+        const res = await fetch('/api/auth/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email, password }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.status === 'ok' && data.user) {
+            closeAuthModal();
+            await onAuthenticatedUserChanged(data.user);
+            showUiToast(`Welcome back, ${data.user.name || data.user.email}!`, 'success');
+            return;
+        }
+        if (res.status === 404 && data.code === 'ACCOUNT_NOT_FOUND') {
+            switchAuthTab('signup');
+            const sEmail = document.getElementById('authSignupEmail');
+            const sPass = document.getElementById('authSignupPassword');
+            const sName = document.getElementById('authSignupName');
+            if (sEmail) sEmail.value = email;
+            if (sPass) sPass.value = password;
+            if (sName && typeof sName.focus === 'function') sName.focus();
+            setAuthFeedback('No account found for this Gmail — enter your name below to create a new account.', false);
+            return;
+        }
+        setAuthFeedback(data.error || 'Could not sign in. Please try again.', true);
+    } catch (err) {
+        setAuthFeedback(`Network error: ${err.message}`, true);
+    } finally {
+        if (submitBtn) submitBtn.disabled = false;
+    }
+}
+
+async function submitAuthSignup(evt) {
+    if (evt && typeof evt.preventDefault === 'function') evt.preventDefault();
+    const nameInput = document.getElementById('authSignupName');
+    const emailInput = document.getElementById('authSignupEmail');
+    const passwordInput = document.getElementById('authSignupPassword');
+    const submitBtn = document.getElementById('btnSubmitSignup');
+    const name = String(nameInput ? nameInput.value : '').trim();
+    const email = String(emailInput ? emailInput.value : '').trim();
+    const password = String(passwordInput ? passwordInput.value : '');
+
+    if (submitBtn) submitBtn.disabled = true;
+    setAuthFeedback('', false);
+    try {
+        const res = await fetch('/api/auth/signup', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name, email, password }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.status === 'ok' && data.user) {
+            closeAuthModal();
+            await onAuthenticatedUserChanged(data.user);
+            showUiToast(`Account created! Welcome, ${data.user.name || data.user.email}.`, 'success');
+            return;
+        }
+        if (res.status === 409 && data.code === 'EMAIL_EXISTS') {
+            switchAuthTab('login');
+            const lEmail = document.getElementById('authLoginEmail');
+            if (lEmail) lEmail.value = email;
+            setAuthFeedback(data.error || 'Account already exists. Please sign in.', true);
+            return;
+        }
+        setAuthFeedback(data.error || 'Could not create account.', true);
+    } catch (err) {
+        setAuthFeedback(`Network error: ${err.message}`, true);
+    } finally {
+        if (submitBtn) submitBtn.disabled = false;
+    }
+}
+
+function startGoogleSignIn() {
+    if (typeof window === 'undefined') return;
+    setAuthFeedback('', false);
+    if (typeof window.open === 'function') {
+        try {
+            const win = window.open(
+                '/api/auth/google/start?mode=popup',
+                'web_agent_google_auth',
+                'width=500,height=640,menubar=no,toolbar=no,status=no'
+            );
+            if (win && !win.closed) {
+                authPopupWindow = win;
+                if (typeof win.focus === 'function') win.focus();
+                return;
+            }
+        } catch (err) {
+            // Fall through to full-page redirect when popup blocked
+        }
+    }
+    window.location.href = '/api/auth/google/start?mode=redirect';
+}
+
+async function signOutAccount() {
+    try {
+        await fetch('/api/auth/logout', { method: 'POST' });
+    } catch (err) {
+        // Ignore network faults on sign out
+    }
+    await onAuthenticatedUserChanged(null);
+    showUiToast('Signed out.', 'success');
 }
 
 async function requestCloudBrowserPermissions() {
@@ -386,7 +740,9 @@ async function requestCloudBrowserPermissions() {
                 ? 'Browser permissions granted! You can now run tasks in a real next tab.'
                 : 'Permissions allowed! Also download & load the extension above for Real Next-Tab Mode (or click Continue for fallback).';
             feedback.style.display = 'block';
+            firstOpenSetupAcknowledged = true;
             safeStorageSet('web_agent_setup_ext_v1', '1');
+            syncAuthUi();
             if (extensionConnected) {
                 setTimeout(() => {
                     closeCloudPermissionsModal(true);
@@ -580,6 +936,23 @@ function resetTaskControlsToIdle(succeededOutcome) {
 
 function handleExtensionWindowMessage(event) {
     if (typeof window === 'undefined') return;
+    if (event.source === authPopupWindow || (window.location && event.origin === window.location.origin)) {
+        const authData = event.data;
+        if (authData && typeof authData === 'object') {
+            if (authData.type === 'WEB_AGENT_AUTH_SUCCESS' && authData.user) {
+                authPopupWindow = null;
+                closeAuthModal();
+                onAuthenticatedUserChanged(authData.user);
+                showUiToast(`Signed in with Google as ${authData.user.name || authData.user.email}`, 'success');
+                return;
+            }
+            if (authData.type === 'WEB_AGENT_AUTH_ERROR') {
+                authPopupWindow = null;
+                setAuthFeedback(authData.error || 'Google sign-in failed.', true);
+                return;
+            }
+        }
+    }
     if (event.source !== window) return;
     const data = event.data;
     if (!data || typeof data !== 'object' || data.source !== 'web-agent-extension') return;
@@ -589,6 +962,7 @@ function handleExtensionWindowMessage(event) {
         extensionConnected = true;
         extensionVersion = String(data.version || extensionVersion || '1.0.0');
         closeCloudPermissionsModal(false);
+        syncAuthUi();
         if (!wasConnected) {
             applyClientBrowserUi();
             refreshOpenBrowserStatus();
@@ -687,6 +1061,9 @@ function handleExtensionWindowMessage(event) {
             }
         }
         appendLogItem(`Completed in ${payload.steps || 1} step(s).`, 'entry-status');
+        if (payload.documentConsumed) {
+            clearDocumentAfterQuery(false);
+        }
         resetTaskControlsToIdle(succeeded);
         sendCloudBrowserNotification(
             succeeded ? 'Web Agent — Task Completed' : 'Web Agent — Task Notice',
@@ -694,9 +1071,15 @@ function handleExtensionWindowMessage(event) {
         );
     } else if (eventType === 'EXT_STOPPED') {
         appendLogItem(payload.result || 'Task stopped by user.', 'entry-err');
+        if (payload.documentConsumed) {
+            clearDocumentAfterQuery(false);
+        }
         resetTaskControlsToIdle(false);
     } else if (eventType === 'EXT_ERROR') {
         appendLogItem(payload.error || 'Extension execution failed.', 'entry-err');
+        if (payload.documentConsumed) {
+            clearDocumentAfterQuery(false);
+        }
         resetTaskControlsToIdle(false);
     }
 }
@@ -755,6 +1138,7 @@ function applyClientBrowserUi() {
         }
         const noticeBox = document.getElementById('openBrowserSetupNotice');
         if (noticeBox) noticeBox.style.display = 'none';
+        syncAuthUi();
         openUnsupportedBrowserModal(browser);
         return;
     }
@@ -821,6 +1205,7 @@ function applyClientBrowserUi() {
     if (permsBtn) permsBtn.style.display = (remoteHosted && !extensionConnected && cloudBrowserAvailable) ? 'inline-flex' : 'none';
     if (recheckBtn) recheckBtn.style.display = 'inline-flex';
     if (instructions && extensionConnected) instructions.style.display = 'none';
+    syncAuthUi();
 
     if (copyBtn && !copyBtn.textContent.startsWith('Copied!')) {
         copyBtn.textContent = 'Copy Link';
@@ -1653,6 +2038,11 @@ async function fetchAttachedDocumentStatus() {
 }
 
 function triggerDocumentPicker() {
+    if (authStatusKnown && !currentAuthUser) {
+        openAuthModal('login');
+        showUiToast('Sign in to attach .txt or .md documents.', 'warn');
+        return;
+    }
     const fileInput = document.getElementById('documentFileInput');
     if (fileInput) {
         fileInput.value = '';
@@ -1681,6 +2071,11 @@ function readFileAsText(file) {
 async function uploadDocumentFile(file) {
     clearDocumentUploadFeedback();
     if (!file) return false;
+    if (authStatusKnown && !currentAuthUser) {
+        showDocumentUploadFeedback('Sign in or create an account to upload documents.', true);
+        openAuthModal('login');
+        return false;
+    }
 
     if (!isAllowedDocumentFilename(file.name)) {
         showDocumentUploadFeedback('Only .txt or .md files are supported.', true);
@@ -1714,6 +2109,14 @@ async function uploadDocumentFile(file) {
             }),
         });
         const packet = await res.json().catch(() => ({}));
+        if (res.status === 401 || packet.auth_required) {
+            authStatusKnown = true;
+            currentAuthUser = null;
+            syncAuthUi();
+            showDocumentUploadFeedback(packet.error || 'Please sign in to attach documents.', true);
+            openAuthModal('login');
+            return false;
+        }
         if (!res.ok || !packet.success) {
             showDocumentUploadFeedback(packet.error || 'Failed to upload document.', true);
             return false;
@@ -1737,6 +2140,13 @@ function handleDocumentFileSelected(event) {
 }
 
 async function onDocumentToggleChanged() {
+    if (authStatusKnown && !currentAuthUser) {
+        const toggle = document.getElementById('useAttachedDocToggle');
+        if (toggle) toggle.checked = false;
+        openAuthModal('login');
+        showUiToast('Sign in to enable attached documents.', 'warn');
+        return;
+    }
     const toggle = document.getElementById('useAttachedDocToggle');
     const enabled = Boolean(toggle && toggle.checked);
     attachedDocumentState.useDocument = enabled;
@@ -2104,6 +2514,8 @@ function triggerBrowserWorkflow() {
                     hideMissingInfoWarningCard();
                     appendLogItem(receivedPacket.text || 'An error occurred during task execution.', 'entry-err');
                     refreshHistoryAfterOutcome(false);
+                } else if (receivedPacket.type === 'document_consumed') {
+                    clearDocumentAfterQuery(false);
                 } else if (receivedPacket.type === 'done') {
                     finishTaskStreamUi();
                 }
@@ -2455,9 +2867,15 @@ async function sendUserQuery() {
         const replyText = serverPacket.reply || serverPacket.error || `Request failed (HTTP ${networkCallResult.status}).`;
 
         appendMessageBubble('ai', replyText);
+        if (serverPacket.document_consumed) {
+            clearDocumentAfterQuery(false);
+        }
         if (networkCallResult.ok && !serverPacket.error && !serverPacket.is_api_limit) {
             conversationHistoryRecords.push({ role: 'user', text: userQueryText });
             conversationHistoryRecords.push({ role: 'assistant', text: replyText });
+            if (conversationHistoryRecords.length > 10) {
+                conversationHistoryRecords = conversationHistoryRecords.slice(-10);
+            }
         }
     } catch (networkFault) {
         appendMessageBubble('ai', `❌ Connection failure: ${networkFault.message}`);
@@ -2474,8 +2892,20 @@ document.addEventListener('DOMContentLoaded', () => {
     setTimeout(pingWebAgentExtension, 350);
     applyClientBrowserUi();
     fetchEnvKeys();
-    fetchTaskHistory();
-    fetchAttachedDocumentStatus();
+    fetchAuthSession().then(() => {
+        fetchTaskHistory();
+        fetchAttachedDocumentStatus();
+    });
+    if (typeof window !== 'undefined' && window.location && window.location.search && window.location.search.includes('auth=success')) {
+        try {
+            const cleanUrl = `${window.location.pathname || '/'}`;
+            if (window.history && typeof window.history.replaceState === 'function') {
+                window.history.replaceState({}, '', cleanUrl);
+            }
+        } catch (_urlErr) {
+            // Ignore history replace errors.
+        }
+    }
     onOpenBrowserModeChanged();
     detectClientBrowserAsync().then(() => {
         const openBrowserCheckbox = document.getElementById('useOpenBrowserCheckbox');
@@ -2528,6 +2958,7 @@ document.addEventListener('DOMContentLoaded', () => {
             closeApiModal();
             closeUnsupportedBrowserModal();
             closeCloudPermissionsModal(true);
+            closeAuthModal();
         }
     });
 

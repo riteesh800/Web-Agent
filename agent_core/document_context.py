@@ -75,14 +75,10 @@ def parse_document_entries(content: str) -> List[Dict[str, str]]:
     return entries
 
 
-class AttachedDocumentStore:
-    """Thread-safe singleton storing the currently uploaded .txt/.md document and toggle state."""
-
-    _instance: Optional["AttachedDocumentStore"] = None
-    _init_lock = threading.Lock()
+class _DocumentSlot:
+    """Isolated per-user or per-slot document state."""
 
     def __init__(self):
-        self._lock = threading.RLock()
         self.doc_id: Optional[str] = None
         self.filename: Optional[str] = None
         self.content: str = ""
@@ -91,9 +87,43 @@ class AttachedDocumentStore:
         self.field_count: int = 0
         self.use_document: bool = False
         self.uploaded_at: Optional[float] = None
+        self.last_hydrate_ts: float = 0.0
+
+
+def slot_key_for_user(user_id: Optional[str]) -> Optional[str]:
+    clean_uid = (user_id or "").strip()
+    if not clean_uid:
+        return None
+    return f"user:{clean_uid}"
+
+
+class AttachedDocumentStore:
+    """Thread-safe store managing isolated per-user .txt/.md document slots and toggles."""
+
+    _instance: Optional["AttachedDocumentStore"] = None
+    _init_lock = threading.Lock()
+
+    def __init__(self):
+        self._lock = threading.RLock()
+        self._slots: Dict[str, _DocumentSlot] = {}
         self._toggle_listener: Optional[Callable[[bool], None]] = None
         self._allow_supabase_sync: bool = True
-        self._last_hydrate_ts: float = 0.0
+
+    def _get_slot(self, slot_key: Optional[str] = "default") -> _DocumentSlot:
+        key = (slot_key or "default").strip() or "default"
+        slot = self._slots.get(key)
+        if slot is None:
+            slot = _DocumentSlot()
+            self._slots[key] = slot
+        return slot
+
+    @property
+    def doc_id(self) -> Optional[str]:
+        return self._get_slot("default").doc_id
+
+    @property
+    def use_document(self) -> bool:
+        return self._get_slot("default").use_document
 
     @classmethod
     def get_store(cls) -> "AttachedDocumentStore":
@@ -103,92 +133,111 @@ class AttachedDocumentStore:
                     cls._instance = AttachedDocumentStore()
         return cls._instance
 
-    def _sync_to_supabase(self) -> None:
+    def _sync_to_supabase(self, slot_key: str = "default") -> None:
+        if not self._allow_supabase_sync:
+            return
+        slot = self._get_slot(slot_key)
+        try:
+            from core_config.supabase_store import SupabaseStore
+            if not SupabaseStore.is_available():
+                return
+            if not slot.doc_id or not slot.content:
+                SupabaseStore.delete_attached_document(slot_key=slot_key)
+            else:
+                SupabaseStore.save_attached_document(
+                    doc_id=slot.doc_id,
+                    filename=slot.filename,
+                    content=slot.content,
+                    size_bytes=slot.size_bytes,
+                    line_count=slot.line_count,
+                    field_count=slot.field_count,
+                    use_document=slot.use_document,
+                    slot_key=slot_key,
+                )
+        except Exception:
+            pass
+
+    def _delete_from_supabase(self, slot_key: str = "default") -> None:
         if not self._allow_supabase_sync:
             return
         try:
             from core_config.supabase_store import SupabaseStore
-            if not SupabaseStore.is_available():
-                return
-            SupabaseStore.save_attached_document(
-                doc_id=self.doc_id,
-                filename=self.filename,
-                content=self.content,
-                size_bytes=self.size_bytes,
-                line_count=self.line_count,
-                field_count=self.field_count,
-                use_document=self.use_document,
-            )
+            if SupabaseStore.is_available():
+                SupabaseStore.delete_attached_document(slot_key=slot_key)
         except Exception:
             pass
 
-    def _hydrate_from_supabase_if_needed(self) -> None:
-        if not self._allow_supabase_sync or self.doc_id:
-            return
+    def _hydrate_from_supabase_if_needed(self, slot_key: str = "default") -> _DocumentSlot:
+        slot = self._get_slot(slot_key)
+        if not self._allow_supabase_sync or slot.doc_id:
+            return slot
         now = time.monotonic()
-        if self._last_hydrate_ts and (now - self._last_hydrate_ts) < 15.0:
-            return
-        self._last_hydrate_ts = now
+        if slot.last_hydrate_ts and (now - slot.last_hydrate_ts) < 3.0:
+            return slot
+        slot.last_hydrate_ts = now
         try:
             from core_config.supabase_store import SupabaseStore
             if not SupabaseStore.is_available():
-                return
-            remote = SupabaseStore.get_attached_document()
+                return slot
+            remote = SupabaseStore.get_attached_document(slot_key=slot_key)
             if not remote:
-                return
+                return slot
             if remote.get("doc_id") and remote.get("content"):
-                self.doc_id = remote.get("doc_id")
-                self.filename = remote.get("filename")
-                self.content = remote.get("content") or ""
-                self.size_bytes = int(remote.get("size_bytes") or 0)
-                self.line_count = int(remote.get("line_count") or 0)
-                self.field_count = int(remote.get("field_count") or 0)
-                self.use_document = bool(remote.get("use_document"))
+                slot.doc_id = remote.get("doc_id")
+                slot.filename = remote.get("filename")
+                slot.content = remote.get("content") or ""
+                slot.size_bytes = int(remote.get("size_bytes") or 0)
+                slot.line_count = int(remote.get("line_count") or 0)
+                slot.field_count = int(remote.get("field_count") or 0)
+                slot.use_document = bool(remote.get("use_document"))
         except Exception:
             pass
+        return slot
 
     def register_toggle_listener(self, listener: Optional[Callable[[bool], None]]):
         with self._lock:
             self._toggle_listener = listener
 
-    def set_document(self, filename: str, payload: bytes | str) -> Dict[str, Any]:
+    def set_document(self, filename: str, payload: bytes | str, slot_key: str = "default") -> Dict[str, Any]:
         clean_name, normalized_text, size_bytes = validate_document_payload(filename, payload)
         lines = [ln for ln in normalized_text.splitlines() if ln.strip()]
         entries = parse_document_entries(normalized_text)
+        key = (slot_key or "default").strip() or "default"
         with self._lock:
-            self.doc_id = f"doc_{uuid.uuid4().hex[:12]}"
-            self.filename = clean_name
-            self.content = normalized_text
-            self.size_bytes = size_bytes
-            self.line_count = len(lines)
-            self.field_count = len(entries)
-            self.uploaded_at = time.time()
-            self._sync_to_supabase()
-            return self.get_status()
+            slot = self._get_slot(key)
+            slot.doc_id = f"doc_{uuid.uuid4().hex[:12]}"
+            slot.filename = clean_name
+            slot.content = normalized_text
+            slot.size_bytes = size_bytes
+            slot.line_count = len(lines)
+            slot.field_count = len(entries)
+            slot.uploaded_at = time.time()
+            self._sync_to_supabase(key)
+            return self.get_status(slot_key=key)
 
-    def clear_document(self) -> Dict[str, Any]:
+    def clear_document(self, slot_key: str = "default") -> Dict[str, Any]:
+        """Permanently delete the document from memory and database (unrecoverable)."""
+        key = (slot_key or "default").strip() or "default"
         with self._lock:
-            self.doc_id = None
-            self.filename = None
-            self.content = ""
-            self.size_bytes = 0
-            self.line_count = 0
-            self.field_count = 0
-            self.uploaded_at = None
-            self._sync_to_supabase()
-            return self.get_status()
+            self._slots.pop(key, None)
+            fresh = self._get_slot(key)
+            fresh.last_hydrate_ts = time.monotonic()
+            self._delete_from_supabase(key)
+            return self.get_status(slot_key=key)
 
-    def set_use_document(self, enabled: bool) -> Dict[str, Any]:
+    def set_use_document(self, enabled: bool, slot_key: str = "default") -> Dict[str, Any]:
         new_flag = bool(enabled)
         listener: Optional[Callable[[bool], None]] = None
         changed = False
+        key = (slot_key or "default").strip() or "default"
         with self._lock:
-            self._hydrate_from_supabase_if_needed()
-            changed = self.use_document != new_flag
-            self.use_document = new_flag
+            slot = self._hydrate_from_supabase_if_needed(key)
+            changed = slot.use_document != new_flag
+            slot.use_document = new_flag
             listener = self._toggle_listener
-            self._sync_to_supabase()
-            status = self.get_status()
+            if slot.doc_id and slot.content:
+                self._sync_to_supabase(key)
+            status = self.get_status(slot_key=key)
         if changed and listener is not None:
             try:
                 listener(new_flag)
@@ -196,69 +245,66 @@ class AttachedDocumentStore:
                 pass
         return status
 
-    def is_enabled(self) -> bool:
+    def is_enabled(self, slot_key: str = "default") -> bool:
+        key = (slot_key or "default").strip() or "default"
         with self._lock:
-            self._hydrate_from_supabase_if_needed()
-            return self.use_document
+            slot = self._hydrate_from_supabase_if_needed(key)
+            return slot.use_document
 
-    def get_document_snapshot(self, expected_doc_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    def get_document_snapshot(self, expected_doc_id: Optional[str] = None, slot_key: str = "default") -> Optional[Dict[str, Any]]:
         """Return document payload if one exists (and matches expected_doc_id when supplied)."""
+        key = (slot_key or "default").strip() or "default"
         with self._lock:
-            self._hydrate_from_supabase_if_needed()
-            if not self.doc_id or not self.content:
+            slot = self._hydrate_from_supabase_if_needed(key)
+            if not slot.doc_id or not slot.content:
                 return None
-            if expected_doc_id and expected_doc_id != self.doc_id:
+            if expected_doc_id and expected_doc_id != slot.doc_id:
                 return None
             return {
-                "doc_id": self.doc_id,
-                "filename": self.filename or "document.txt",
-                "content": self.content,
-                "size_bytes": self.size_bytes,
-                "line_count": self.line_count,
-                "field_count": self.field_count,
-                "use_document": self.use_document,
+                "doc_id": slot.doc_id,
+                "filename": slot.filename or "document.txt",
+                "content": slot.content,
+                "size_bytes": slot.size_bytes,
+                "line_count": slot.line_count,
+                "field_count": slot.field_count,
+                "use_document": slot.use_document,
             }
 
-    def get_active_document(self, expected_doc_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    def get_active_document(self, expected_doc_id: Optional[str] = None, slot_key: str = "default") -> Optional[Dict[str, Any]]:
         """Return the document ONLY when use_document toggle is ON."""
+        key = (slot_key or "default").strip() or "default"
         with self._lock:
-            self._hydrate_from_supabase_if_needed()
-            if not self.use_document:
+            slot = self._hydrate_from_supabase_if_needed(key)
+            if not slot.use_document:
                 return None
-            return self.get_document_snapshot(expected_doc_id=expected_doc_id)
+            return self.get_document_snapshot(expected_doc_id=expected_doc_id, slot_key=key)
 
-    def get_status(self) -> Dict[str, Any]:
+    def get_status(self, slot_key: str = "default") -> Dict[str, Any]:
+        key = (slot_key or "default").strip() or "default"
         with self._lock:
-            self._hydrate_from_supabase_if_needed()
-            has_doc = bool(self.doc_id and self.content)
+            slot = self._hydrate_from_supabase_if_needed(key)
+            has_doc = bool(slot.doc_id and slot.content)
             preview = ""
             if has_doc:
                 preview = (
-                    self.content[:MAX_PREVIEW_CHARS] + "\n...[truncated preview]..."
-                    if len(self.content) > MAX_PREVIEW_CHARS
-                    else self.content
+                    slot.content[:MAX_PREVIEW_CHARS] + "\n...[truncated preview]..."
+                    if len(slot.content) > MAX_PREVIEW_CHARS
+                    else slot.content
                 )
             return {
                 "has_document": has_doc,
-                "doc_id": self.doc_id,
-                "filename": self.filename,
-                "size_bytes": self.size_bytes,
-                "line_count": self.line_count,
-                "field_count": self.field_count,
+                "doc_id": slot.doc_id,
+                "filename": slot.filename,
+                "size_bytes": slot.size_bytes,
+                "line_count": slot.line_count,
+                "field_count": slot.field_count,
                 "preview": preview,
-                "use_document": self.use_document,
+                "use_document": slot.use_document,
             }
 
     def reset(self):
         with self._lock:
-            self.doc_id = None
-            self.filename = None
-            self.content = ""
-            self.size_bytes = 0
-            self.line_count = 0
-            self.field_count = 0
-            self.use_document = False
-            self.uploaded_at = None
+            self._slots.clear()
             self._toggle_listener = None
             self._allow_supabase_sync = False
 

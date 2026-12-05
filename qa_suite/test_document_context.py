@@ -4,7 +4,9 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, UserPromptPart
 from pydantic_ai.models.test import TestModel
@@ -31,6 +33,7 @@ from agent_core.navigation_driver import (
 )
 from agent_core.provider_failover import ProviderSlot, ResilientModelBridge
 from backend.gateway import build_server_app
+from core_config.history_db import TaskHistoryDatabase
 
 
 SAMPLE_USER_DOC = (
@@ -46,6 +49,10 @@ SAMPLE_USER_DOC = (
 
 class TestDocumentContextFeature(unittest.TestCase):
     def setUp(self):
+        self._orig_db_path = TaskHistoryDatabase.DB_PATH
+        self._tmp_dir = tempfile.TemporaryDirectory()
+        TaskHistoryDatabase.DB_PATH = Path(self._tmp_dir.name) / "doc_ctx_test.db"
+        TaskHistoryDatabase.initialize()
         AttachedDocumentStore.get_store().reset()
         MissingInfoCoordinator.get_coordinator().reset()
         HumanVerificationCoordinator.get_coordinator().reset()
@@ -56,6 +63,8 @@ class TestDocumentContextFeature(unittest.TestCase):
         MissingInfoCoordinator.get_coordinator().reset()
         HumanVerificationCoordinator.get_coordinator().reset()
         TaskExecutionCoordinator.get_coordinator().reset()
+        TaskHistoryDatabase.DB_PATH = self._orig_db_path
+        self._tmp_dir.cleanup()
 
     def test_validate_document_payload_accepts_txt_and_md_only(self):
         name_txt, text_txt, size_txt = validate_document_payload("profile.txt", SAMPLE_USER_DOC)
@@ -109,10 +118,25 @@ class TestDocumentContextFeature(unittest.TestCase):
     def test_document_http_endpoints(self):
         client = TestClient(build_server_app())
 
+        # Anonymous caller cannot upload/toggle/delete documents
+        anon_get = client.get("/api/document")
+        self.assertEqual(anon_get.status_code, 200)
+        self.assertFalse(anon_get.json()["has_document"])
+        self.assertTrue(anon_get.json()["auth_required"])
+        self.assertEqual(client.post("/api/document", json={"filename": "a.txt", "content": "x = 1"}).status_code, 401)
+        self.assertEqual(client.post("/api/document/toggle", json={"enabled": True}).status_code, 401)
+
+        signup = client.post(
+            "/api/auth/signup",
+            json={"name": "Doc Tester", "email": "doctester@gmail.com", "password": "Password123"},
+        )
+        self.assertEqual(signup.status_code, 201)
+
         init_resp = client.get("/api/document")
         self.assertEqual(init_resp.status_code, 200)
         self.assertFalse(init_resp.json()["has_document"])
         self.assertFalse(init_resp.json()["use_document"])
+        self.assertFalse(init_resp.json()["auth_required"])
 
         # Reject invalid extension
         bad_resp = client.post("/api/document", json={"filename": "data.pdf", "content": "name = test"})
@@ -237,14 +261,42 @@ class TestDocumentContextFeature(unittest.TestCase):
     def test_browser_run_stream_requires_document_when_toggle_on(self):
         async def _test():
             from starlette.requests import Request
+            from core_config.auth_manager import SESSION_COOKIE_NAME, create_session_cookie_value
+            from core_config.history_db import UserDatabase
             from backend.gateway import browser_agent_stream
 
-            scope = {
+            # Anonymous with use_document=true is refused clearly
+            anon_scope = {
                 "type": "http",
                 "method": "GET",
                 "path": "/api/run",
                 "query_string": b"task=fill+form&browser_mode=isolated&use_document=true",
                 "headers": [],
+            }
+            anon_resp = await browser_agent_stream(Request(anon_scope))
+            anon_events = []
+            async for chunk in anon_resp.body_iterator:
+                text = chunk.decode("utf-8") if isinstance(chunk, bytes) else chunk
+                for line in text.splitlines():
+                    if line.startswith("data: "):
+                        anon_events.append(json.loads(line[6:]))
+            self.assertEqual(anon_events[0]["type"], "error")
+            self.assertIn("sign in", anon_events[0]["text"].lower())
+
+            # Signed-in user without uploaded doc gets missing doc error
+            user = UserDatabase.create_user({
+                "id": "usr_docreq_test",
+                "email": "docreqtest@gmail.com",
+                "name": "Doc Req",
+                "auth_provider": "password",
+            })
+            cookie_val = create_session_cookie_value(user)
+            scope = {
+                "type": "http",
+                "method": "GET",
+                "path": "/api/run",
+                "query_string": b"task=fill+form&browser_mode=isolated&use_document=true",
+                "headers": [(b"cookie", f"{SESSION_COOKIE_NAME}={cookie_val}".encode("ascii"))],
             }
             response = await browser_agent_stream(Request(scope))
             events = []
@@ -291,9 +343,21 @@ class TestDocumentContextFeature(unittest.TestCase):
         self.assertIn("has53794h", on_read)
 
     def test_browser_run_stream_with_toggle_off_vs_on_and_missing_info_pause(self):
+        from core_config.auth_manager import SESSION_COOKIE_NAME, create_session_cookie_value
+        from core_config.history_db import UserDatabase
+
+        test_user = UserDatabase.create_user({
+            "id": "usr_docpause_test",
+            "email": "docpause@gmail.com",
+            "name": "Doc Pause",
+            "auth_provider": "password",
+        })
+        user_slot = f"user:{test_user['id']}"
+        cookie_hdr = [(b"cookie", f"{SESSION_COOKIE_NAME}={create_session_cookie_value(test_user)}".encode("ascii"))]
+
         store = AttachedDocumentStore.get_store()
-        store.set_document("details.txt", SAMPLE_USER_DOC)
-        store.set_use_document(False)
+        store.set_document("details.txt", SAMPLE_USER_DOC, slot_key=user_slot)
+        store.set_use_document(False, slot_key=user_slot)
 
         captured_agent_configs = []
 
@@ -339,7 +403,7 @@ class TestDocumentContextFeature(unittest.TestCase):
                     "method": "GET",
                     "path": "/api/run",
                     "query_string": b"task=fill+form&browser_mode=isolated&use_document=false",
-                    "headers": [],
+                    "headers": cookie_hdr,
                 }
                 response = await browser_agent_stream(Request(scope))
                 events = []
@@ -380,12 +444,15 @@ class TestDocumentContextFeature(unittest.TestCase):
                 from starlette.requests import Request
                 from backend.gateway import browser_agent_stream, continue_missing_info_action
 
+                # Re-seed user document cleanly before toggle-ON run (consumed after each query)
+                store.set_document("details.txt", SAMPLE_USER_DOC, slot_key=user_slot)
+                store.set_use_document(True, slot_key=user_slot)
                 scope = {
                     "type": "http",
                     "method": "GET",
                     "path": "/api/run",
                     "query_string": b"task=fill+form&browser_mode=isolated&use_document=true",
-                    "headers": [],
+                    "headers": cookie_hdr,
                 }
                 response = await browser_agent_stream(Request(scope))
                 events = []

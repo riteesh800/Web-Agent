@@ -30,6 +30,12 @@ def execute_all_verifications():
         TestExtensionPlannerAndEndpoint,
         TestFrontendAndExtensionScripts,
     )
+    from qa_suite.test_auth_and_isolation import (
+        TestEmailValidationAndPasswordAuth,
+        TestGoogleOAuthFlow,
+        TestIsolationAnonymousEphemeralDocAndTop10,
+        TestFrontendAuthAndIsolationUI,
+    )
 
     suite_collector.addTests(loader_engine.loadTestsFromTestCase(TestSettingsValidation))
     suite_collector.addTests(loader_engine.loadTestsFromTestCase(TestFaultDetection))
@@ -46,6 +52,10 @@ def execute_all_verifications():
     suite_collector.addTests(loader_engine.loadTestsFromTestCase(TestExtensionBundleAndManifest))
     suite_collector.addTests(loader_engine.loadTestsFromTestCase(TestExtensionPlannerAndEndpoint))
     suite_collector.addTests(loader_engine.loadTestsFromTestCase(TestFrontendAndExtensionScripts))
+    suite_collector.addTests(loader_engine.loadTestsFromTestCase(TestEmailValidationAndPasswordAuth))
+    suite_collector.addTests(loader_engine.loadTestsFromTestCase(TestGoogleOAuthFlow))
+    suite_collector.addTests(loader_engine.loadTestsFromTestCase(TestIsolationAnonymousEphemeralDocAndTop10))
+    suite_collector.addTests(loader_engine.loadTestsFromTestCase(TestFrontendAuthAndIsolationUI))
 
     runner_engine = unittest.TextTestRunner(verbosity=2)
     suite_summary = runner_engine.run(suite_collector)

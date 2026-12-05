@@ -729,6 +729,7 @@ async function requestNextPlanStep(run, observation) {
 
   const resp = await fetch(endpoint, {
     method: 'POST',
+    credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
     signal: run.abortController.signal,
@@ -839,6 +840,9 @@ async function runTaskLoop(run) {
         if (aType === 'finish') {
           const finalText = String(action.result || action.answer || plan.result || 'Task completed.');
           const succeeded = action.succeeded !== false;
+          if (plan.document_consumed) {
+            run.documentConsumedServerSide = true;
+          }
           emitToController(run, {
             type: 'EXT_DONE',
             succeeded,
@@ -846,6 +850,7 @@ async function runTaskLoop(run) {
             steps: stepNum,
             model: run.currentModelLabel || '',
             tabId: run.activeTabId,
+            documentConsumed: Boolean(plan.document_consumed || (run.documentState && run.documentState.enabled)),
           });
           return;
         }
@@ -925,6 +930,7 @@ async function runTaskLoop(run) {
         type: 'EXT_STOPPED',
         result: 'Stopped by user.',
         tabId: run.activeTabId,
+        documentConsumed: Boolean(run.documentState && run.documentState.enabled),
       });
       return;
     }
@@ -936,6 +942,7 @@ async function runTaskLoop(run) {
       steps: run.maxSteps,
       model: run.currentModelLabel || '',
       tabId: run.activeTabId,
+      documentConsumed: Boolean(run.documentState && run.documentState.enabled),
     });
   } catch (err) {
     if (run.abortController.signal.aborted || (err && err.name === 'AbortError')) {
@@ -943,6 +950,7 @@ async function runTaskLoop(run) {
         type: 'EXT_STOPPED',
         result: 'Stopped by user.',
         tabId: run.activeTabId,
+        documentConsumed: Boolean(run.documentState && run.documentState.enabled),
       });
     } else {
       const msg = String(err && err.message ? err.message : err);
@@ -951,9 +959,20 @@ async function runTaskLoop(run) {
         type: 'EXT_ERROR',
         error: msg,
         tabId: run.activeTabId,
+        documentConsumed: Boolean(run.documentState && run.documentState.enabled),
       });
     }
   } finally {
+    if (run.documentState && run.documentState.enabled && !run.documentConsumedServerSide) {
+      try {
+        await fetch(`${run.apiBase}/api/document`, {
+          method: 'DELETE',
+          credentials: 'include',
+        });
+      } catch (_docErr) {
+        // Ignore cleanup errors on shutdown.
+      }
+    }
     await detachAllDebuggers(run);
     await persistSessionSummary(createIdleSummary());
     if (activeRun === run) {

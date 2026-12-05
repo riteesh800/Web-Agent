@@ -28,7 +28,11 @@ from pydantic_ai.messages import (
 from pydantic_ai.models import ModelRequestParameters
 from pydantic_ai.settings import ModelSettings
 
-from agent_core.document_context import AttachedDocumentStore, format_attached_document_block
+from agent_core.document_context import (
+    AttachedDocumentStore,
+    format_attached_document_block,
+    slot_key_for_user,
+)
 from agent_core.provider_failover import PROVIDER_LABELS, ResilientModelBridge, construct_agent_llm
 from core_config.environment_loader import ConfigRegistry, VaultManager
 from core_config.history_db import TaskHistoryDatabase
@@ -448,8 +452,18 @@ def _build_bridge_with_optional_overrides(
     return bridge
 
 
-async def _resolve_document_block(doc_payload: Any) -> Optional[str]:
+async def _resolve_document_block(
+    doc_payload: Any,
+    *,
+    user_id: Optional[str] = None,
+) -> Optional[str]:
+    if not user_id:
+        return None
     if not isinstance(doc_payload, dict) or not doc_payload.get("enabled"):
+        return None
+
+    slot_key = slot_key_for_user(user_id)
+    if not slot_key:
         return None
 
     filename = str(doc_payload.get("name") or doc_payload.get("filename") or "").strip()
@@ -460,6 +474,7 @@ async def _resolve_document_block(doc_payload: Any) -> Optional[str]:
         doc = await asyncio.to_thread(
             AttachedDocumentStore.get_store().get_active_document,
             expected_doc_id=doc_id,
+            slot_key=slot_key,
         )
         if not isinstance(doc, dict):
             return None
@@ -475,13 +490,17 @@ async def _resolve_document_block(doc_payload: Any) -> Optional[str]:
     )
 
 
-async def plan_extension_step(payload: Dict[str, Any]) -> Dict[str, Any]:
+async def plan_extension_step(
+    payload: Dict[str, Any],
+    *,
+    user_id: Optional[str] = None,
+) -> Dict[str, Any]:
     """
     Plan the next action batch for a single extension observation step.
 
     Returns a JSON-serializable dict containing `status`, `thought`, `actions`,
     `model_info`, `provider_state` (`active_provider`, `switch_count`,
-    `cooldown_providers`), and `logs`.
+    `cooldown_providers`), `document_consumed`, and `logs`.
     """
     task = str(payload.get("task") or "").strip()
     if not task:
@@ -523,7 +542,7 @@ async def plan_extension_step(payload: Dict[str, Any]) -> Dict[str, Any]:
             ),
         }
 
-    document_block = await _resolve_document_block(payload.get("document"))
+    document_block = await _resolve_document_block(payload.get("document"), user_id=user_id)
 
     user_text = _format_observation_prompt(
         task=task,
@@ -607,18 +626,39 @@ async def plan_extension_step(payload: Dict[str, Any]) -> Dict[str, Any]:
         if not actions:
             actions = [{"type": "wait", "ms": 500}]
 
-    # Persist completed runs to history DB cleanly in background without adding step latency.
-    for act in actions:
-        if act.get("type") == "finish":
-            try:
-                await asyncio.to_thread(
-                    TaskHistoryDatabase.record_task,
-                    task,
-                    bool(act.get("succeeded", True)),
-                )
-            except Exception:
-                pass
-            break
+    document_consumed = False
+    is_finished = any(act.get("type") == "finish" for act in actions)
+    if is_finished:
+        slot_key = slot_key_for_user(user_id)
+        if slot_key:
+            doc_status = await asyncio.to_thread(
+                AttachedDocumentStore.get_store().get_status,
+                slot_key=slot_key,
+            )
+            doc_payload = payload.get("document") if isinstance(payload.get("document"), dict) else {}
+            if doc_status.get("has_document") or doc_payload.get("enabled") or document_block:
+                try:
+                    await asyncio.to_thread(
+                        AttachedDocumentStore.get_store().clear_document,
+                        slot_key=slot_key,
+                    )
+                    document_consumed = True
+                except Exception:
+                    pass
+
+        if user_id:
+            for act in actions:
+                if act.get("type") == "finish":
+                    try:
+                        await asyncio.to_thread(
+                            TaskHistoryDatabase.record_task,
+                            task,
+                            bool(act.get("succeeded", True)),
+                            user_id=user_id,
+                        )
+                    except Exception:
+                        pass
+                    break
 
     return {
         "status": "ok",
@@ -627,5 +667,6 @@ async def plan_extension_step(payload: Dict[str, Any]) -> Dict[str, Any]:
         "actions": actions,
         "model_info": model_info or latest_model_event,
         "provider_state": provider_state,
+        "document_consumed": document_consumed,
         "logs": logs,
     }

@@ -7,7 +7,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/static/styles/theme.css?v=11">
+    <link rel="stylesheet" href="/static/styles/theme.css?v=12">
     <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
 </head>
 <body>
@@ -64,6 +64,18 @@
                         <span>API Keys</span>
                         <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
                     </button>
+                    <div id="authHeaderArea" class="auth-header-area" style="display:none;">
+                        <button type="button" id="btnOpenAuthModal" class="pill pill-auth" onclick="openAuthModal('login')" title="Sign in or create an account">
+                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><polyline points="10 17 15 12 10 7"/><line x1="15" y1="12" x2="3" y2="12"/></svg>
+                            <span>Login / Create Account</span>
+                        </button>
+                        <div id="authUserPill" class="pill pill-user" style="display:none;">
+                            <img id="authUserAvatar" class="auth-avatar-img" alt="" style="display:none;" />
+                            <span id="authUserInitial" class="auth-avatar-initial">U</span>
+                            <span id="authUserNameLabel" class="auth-user-name">User</span>
+                            <button type="button" id="btnSignOut" class="auth-signout-btn" onclick="signOutAccount()" title="Sign out of your account">Sign Out</button>
+                        </div>
+                    </div>
                 </div>
             </div>
         </header>
@@ -253,6 +265,81 @@
             </div>
         </div>
 
+        <!-- Account Sign In / Create Account Modal (Google OAuth + Gmail/Password) -->
+        <div id="authModal" class="api-modal-container center-modal-container" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="authModalHeading">
+            <div class="api-modal-backdrop" onclick="closeAuthModal()"></div>
+            <div class="api-modal-card center-modal-card auth-modal-card">
+                <div class="api-modal-header">
+                    <div class="api-modal-title">
+                        <span class="modal-icon-badge modal-badge-sky">
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+                        </span>
+                        <div>
+                            <span id="authModalHeading">Sign In to Web Agent</span>
+                            <span class="api-modal-subtitle">Private task history, chat memory &amp; document uploads</span>
+                        </div>
+                    </div>
+                    <button type="button" class="api-modal-close" onclick="closeAuthModal()" title="Close" aria-label="Close sign in dialog">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+                    </button>
+                </div>
+                <div class="api-modal-body">
+                    <div class="auth-tabs" role="tablist">
+                        <button type="button" id="authTabLogin" class="auth-tab active" onclick="switchAuthTab('login')" role="tab" aria-selected="true">Sign In</button>
+                        <button type="button" id="authTabSignup" class="auth-tab" onclick="switchAuthTab('signup')" role="tab" aria-selected="false">Create Account</button>
+                    </div>
+
+                    <button type="button" id="btnContinueWithGoogle" class="btn-google-oauth" onclick="startGoogleSignIn()">
+                        <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+                            <path fill="#EA4335" d="M12 10.2v3.9h5.4c-.2 1.2-1.4 3.6-5.4 3.6-3.2 0-5.9-2.7-5.9-6s2.7-6 5.9-6c1.9 0 3.1.8 3.8 1.5l2.6-2.5C16.7 3.1 14.6 2 12 2 6.5 2 2 6.5 2 12s4.5 10 10 10c5.8 0 9.6-4.1 9.6-9.8 0-.7-.1-1.3-.2-2H12z"/>
+                            <path fill="#34A853" d="M3.2 7.3l3.2 2.3C7.2 7.5 9.4 6 12 6c1.9 0 3.1.8 3.8 1.5l2.6-2.5C16.7 3.1 14.6 2 12 2 8.1 2 4.8 4.2 3.2 7.3z"/>
+                            <path fill="#FBBC05" d="M12 22c2.6 0 4.8-.9 6.4-2.4l-3-2.5c-.8.6-1.9 1-3.4 1-2.6 0-4.8-1.7-5.6-4.1l-3.2 2.5C4.8 19.7 8.1 22 12 22z"/>
+                            <path fill="#4285F4" d="M21.4 10.2H12v3.9h5.4c-.3 1.4-1.1 2.4-2 3l3 2.5c1.8-1.7 3.2-4.2 3.2-7.4 0-.7-.1-1.3-.2-2z"/>
+                        </svg>
+                        <span>Continue with Google</span>
+                    </button>
+
+                    <div class="auth-divider"><span>or with Gmail &amp; Password</span></div>
+
+                    <div id="authFeedbackBox" class="api-feedback-msg" style="display:none;"></div>
+
+                    <form id="authLoginPanel" class="auth-form" onsubmit="submitAuthLogin(event)">
+                        <div class="form-group">
+                            <label for="authLoginEmail" class="form-label">Gmail / Email</label>
+                            <input type="email" id="authLoginEmail" class="text-input" placeholder="yourname@gmail.com" autocomplete="email" required />
+                        </div>
+                        <div class="form-group">
+                            <label for="authLoginPassword" class="form-label">Password</label>
+                            <div class="input-action-group">
+                                <input type="password" id="authLoginPassword" class="text-input" placeholder="Enter your password" autocomplete="current-password" required />
+                                <button type="button" class="input-visibility-btn" onclick="toggleAuthPasswordVisibility('authLoginPassword', this)" title="Show or hide password">Show</button>
+                            </div>
+                        </div>
+                        <button type="submit" id="btnSubmitLogin" class="btn btn-set-api auth-submit-btn">Sign In</button>
+                    </form>
+
+                    <form id="authSignupPanel" class="auth-form" style="display:none;" onsubmit="submitAuthSignup(event)">
+                        <div class="form-group">
+                            <label for="authSignupName" class="form-label">Full Name</label>
+                            <input type="text" id="authSignupName" class="text-input" placeholder="Enter your name" autocomplete="name" required />
+                        </div>
+                        <div class="form-group">
+                            <label for="authSignupEmail" class="form-label">Gmail / Email</label>
+                            <input type="email" id="authSignupEmail" class="text-input" placeholder="yourname@gmail.com" autocomplete="email" required />
+                        </div>
+                        <div class="form-group">
+                            <label for="authSignupPassword" class="form-label">Password</label>
+                            <div class="input-action-group">
+                                <input type="password" id="authSignupPassword" class="text-input" placeholder="At least 8 characters (letters + numbers)" autocomplete="new-password" required />
+                                <button type="button" class="input-visibility-btn" onclick="toggleAuthPasswordVisibility('authSignupPassword', this)" title="Show or hide password">Show</button>
+                            </div>
+                        </div>
+                        <button type="submit" id="btnSubmitSignup" class="btn btn-set-api auth-submit-btn">Create Account</button>
+                    </form>
+                </div>
+            </div>
+        </div>
+
         <!-- Main Enterprise Split Workspace -->
         <div class="app-layout">
             <div class="workspace-body">
@@ -282,6 +369,10 @@
                         </div>
 
                         <input type="file" id="documentFileInput" accept=".txt,.md" style="display:none;" onchange="handleDocumentFileSelected(event)" onclick="event.stopPropagation()">
+                        <div id="documentAuthLockBox" class="doc-auth-lock-box" style="display:none;">
+                            <p class="doc-auth-lock-msg">Sign in to attach <strong>.txt</strong> / <strong>.md</strong> files. Uploaded files delete permanently right after each query.</p>
+                            <button type="button" id="btnDocAuthSignIn" class="btn btn-edge-setup" onclick="openAuthModal('login')">Sign In to Upload</button>
+                        </div>
                         <div id="documentDropZone" class="doc-dropzone" onclick="triggerDocumentPicker()" tabindex="0" role="button" aria-label="Upload .txt or .md document">
                             <div class="doc-dropzone-icon">
                                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
@@ -590,6 +681,6 @@
     </div>
 
     <div id="toastContainer" class="toast-container" aria-live="polite"></div>
-    <script src="/static/scripts/orchestrator_ui.js?v=14"></script>
+    <script src="/static/scripts/orchestrator_ui.js?v=15"></script>
 </body>
 </html>
