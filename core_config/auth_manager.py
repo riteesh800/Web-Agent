@@ -22,7 +22,7 @@ from typing import Any, Dict, Optional, Tuple
 
 import httpx
 
-from core_config.environment_loader import ConfigRegistry
+from core_config.environment_loader import ConfigRegistry, is_serverless_environment
 from core_config.history_db import UserDatabase
 
 
@@ -38,7 +38,9 @@ GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
 GOOGLE_TOKENINFO_URL = "https://oauth2.googleapis.com/tokeninfo"
 GOOGLE_USERINFO_URL = "https://openidconnect.googleapis.com/v1/userinfo"
 
-_EMAIL_REGEX = re.compile(r"^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$")
+_EMAIL_REGEX = re.compile(
+    r"^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$"
+)
 _GMAIL_BASE_REGEX = re.compile(r"^[a-z0-9.]+$")
 _COMMON_TYPO_DOMAINS = {
     "gmial.com": "gmail.com",
@@ -83,7 +85,11 @@ def _b64url_decode(token_part: str) -> bytes:
     return base64.urlsafe_b64decode(token_part + padding)
 
 
+_EPHEMERAL_SESSION_SECRET: Optional[bytes] = None
+
+
 def _get_signing_secret() -> bytes:
+    global _EPHEMERAL_SESSION_SECRET
     ConfigRegistry.sync_environment()
     explicit = (
         ConfigRegistry.lookup_secret("WEB_AGENT_SESSION_SECRET", "AUTH_SECRET")
@@ -92,14 +98,26 @@ def _get_signing_secret() -> bytes:
     if explicit:
         return hashlib.sha256(explicit.encode("utf-8")).digest()
 
-    # Deterministic fallback across Vercel lambdas derived from server-only secrets (never exposed).
-    seed_parts = [
-        ConfigRegistry.lookup_secret("GOOGLE_OAUTH_CLIENT_SECRET") or "",
-        ConfigRegistry.lookup_secret("SUPABASE_SERVICE_ROLE_KEY", "SUPABASE_KEY") or "",
-        ConfigRegistry.lookup_secret("GOOGLE_API_KEY", "GEMINI_API_KEY") or "",
-        "web-agent-stateless-session-v1",
-    ]
-    return hashlib.sha256("|".join(seed_parts).encode("utf-8")).digest()
+    # Derive a stable secret from server-only infrastructure secrets (avoid volatile AI keys locally).
+    oauth_secret = ConfigRegistry.lookup_secret("GOOGLE_OAUTH_CLIENT_SECRET") or ""
+    supa_secret = ConfigRegistry.lookup_secret("SUPABASE_SERVICE_ROLE_KEY", "SUPABASE_KEY") or ""
+    serverless_api = (
+        (ConfigRegistry.lookup_secret("GOOGLE_API_KEY", "GEMINI_API_KEY") or "")
+        if is_serverless_environment()
+        else ""
+    )
+    if oauth_secret or supa_secret or serverless_api:
+        seed_parts = [
+            oauth_secret,
+            supa_secret,
+            serverless_api,
+            "web-agent-stateless-session-v1",
+        ]
+        return hashlib.sha256("|".join(seed_parts).encode("utf-8")).digest()
+
+    if _EPHEMERAL_SESSION_SECRET is None:
+        _EPHEMERAL_SESSION_SECRET = secrets.token_bytes(32)
+    return _EPHEMERAL_SESSION_SECRET
 
 
 def sign_token(payload: Dict[str, Any]) -> str:
@@ -545,20 +563,22 @@ def upsert_google_user(*, google_sub: str, email: str, name: str, avatar_url: st
 
     existing_by_email = UserDatabase.get_by_email(clean_email)
     if existing_by_email:
-        provider = "both" if existing_by_email.get("password_hash") else "google"
-        updated = UserDatabase.update_user(
-            existing_by_email["id"],
-            {
-                "google_sub": clean_sub,
-                "auth_provider": provider,
-                "email_verified": True,
-                "avatar_url": avatar_url or existing_by_email.get("avatar_url"),
-                "name": existing_by_email.get("name") or clean_name,
-                "failed_login_count": 0,
-                "locked_until": None,
-                "last_login_at": now_iso,
-            },
-        ) or existing_by_email
+        # Never preserve an unverified password hash when linking a verified Google account.
+        has_verified_password = bool(existing_by_email.get("password_hash")) and bool(existing_by_email.get("email_verified"))
+        provider = "both" if has_verified_password else "google"
+        update_payload: Dict[str, Any] = {
+            "google_sub": clean_sub,
+            "auth_provider": provider,
+            "email_verified": True,
+            "avatar_url": avatar_url or existing_by_email.get("avatar_url"),
+            "name": existing_by_email.get("name") or clean_name,
+            "failed_login_count": 0,
+            "locked_until": None,
+            "last_login_at": now_iso,
+        }
+        if existing_by_email.get("password_hash") and not has_verified_password:
+            update_payload["password_hash"] = None
+        updated = UserDatabase.update_user(existing_by_email["id"], update_payload) or existing_by_email
         return public_user_dict(updated)
 
     new_row = {
@@ -623,7 +643,12 @@ async def complete_google_oauth_callback(request: Any) -> Tuple[Dict[str, Any], 
                 "code_verifier": verifier,
             },
         )
-        token_json = token_resp.json()
+        try:
+            token_json = token_resp.json()
+        except Exception as exc:
+            raise ValueError(f"Google token exchange failed (HTTP {token_resp.status_code}).") from exc
+        if not isinstance(token_json, dict):
+            raise ValueError(f"Google token exchange returned invalid response (HTTP {token_resp.status_code}).")
         if token_resp.status_code >= 400 or token_json.get("error"):
             desc = token_json.get("error_description") or token_json.get("error") or f"HTTP {token_resp.status_code}"
             raise ValueError(f"Google token exchange failed: {desc}")
@@ -634,8 +659,11 @@ async def complete_google_oauth_callback(request: Any) -> Tuple[Dict[str, Any], 
 
         if id_token:
             info_resp = await client.get(GOOGLE_TOKENINFO_URL, params={"id_token": id_token})
-            info_json = info_resp.json()
-            if info_resp.status_code == 200 and info_json.get("aud") == client_id:
+            try:
+                info_json = info_resp.json()
+            except Exception:
+                info_json = {}
+            if info_resp.status_code == 200 and isinstance(info_json, dict) and info_json.get("aud") == client_id:
                 profile = info_json
 
         if (not profile or not profile.get("email")) and access_token:
@@ -644,7 +672,12 @@ async def complete_google_oauth_callback(request: Any) -> Tuple[Dict[str, Any], 
                 headers={"Authorization": f"Bearer {access_token}"},
             )
             if ui_resp.status_code == 200:
-                profile = ui_resp.json()
+                try:
+                    ui_json = ui_resp.json()
+                    if isinstance(ui_json, dict):
+                        profile = ui_json
+                except Exception:
+                    pass
 
     email_verified = profile.get("email_verified") in (True, "true", "True", "1", 1)
     if not profile.get("sub") or not profile.get("email") or not email_verified:

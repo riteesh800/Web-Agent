@@ -112,10 +112,16 @@
   };
 
   const resolveNode = (id, textHint = '', preferInput = false) => {
-    if (id !== undefined && id !== null) {
-      const numericId = Number(id);
-      const cached = nodesMap.get(numericId);
-      if (cached && cached.isConnected) return cached;
+    if (id !== undefined && id !== null && id !== '') {
+      let numericId = Number(id);
+      if (Number.isNaN(numericId) && typeof id === 'string') {
+        const match = id.trim().match(/^(?:el|in)_(\d+)$/i);
+        if (match) numericId = Number(match[1]);
+      }
+      if (!Number.isNaN(numericId)) {
+        const cached = nodesMap.get(numericId);
+        if (cached && cached.isConnected) return cached;
+      }
     }
     if (textHint) {
       return findFallbackElement(textHint, preferInput);

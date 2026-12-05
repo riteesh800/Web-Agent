@@ -289,12 +289,324 @@ assert.ok(!sanitized.includes('javascript:'));
     await sandbox.sendUserQuery();
     assert.strictEqual(chatBodies.length, 2);
     assert.strictEqual(chatBodies[1].history.length, 0);
+
+    // 5. Slash-separated event handlers and unquoted javascript: URLs are stripped
+    const xssSlash = sandbox.renderSafeMarkdown('<svg/onload=alert(1)><a href=javascript:alert(2)>link</a>');
+    assert.ok(!xssSlash.includes('onload='));
+    assert.ok(!xssSlash.includes('javascript:'));
     console.log('FRONTEND_REGRESSION_OK');
 })().catch((err) => { console.error(err); process.exit(1); });
 """
         proc = subprocess.run([node_bin, "-e", node_harness, script_path], capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, f"Frontend regression failed:\n{proc.stderr}\n{proc.stdout}")
         self.assertIn("FRONTEND_REGRESSION_OK", proc.stdout)
+
+    def test_extension_planner_api_keys_override_and_chat_openai_fallback(self):
+        from unittest.mock import AsyncMock
+        from browser_use import ChatOpenAI
+        from agent_core.extension_planner import _build_bridge_with_optional_overrides, plan_extension_step
+
+        captured_env = {}
+
+        def _fake_construct(**_kwargs):
+            captured_env["GOOGLE_API_KEY"] = os.environ.get("GOOGLE_API_KEY")
+            captured_env["GEMINI_API_KEY"] = os.environ.get("GEMINI_API_KEY")
+            captured_env["GROQ_API_KEY"] = os.environ.get("GROQ_API_KEY")
+            return None
+
+        with (
+            patch("core_config.environment_loader.ConfigRegistry.sync_environment"),
+            patch("agent_core.extension_planner.construct_agent_llm", side_effect=_fake_construct),
+            patch.dict(os.environ, {"GOOGLE_API_KEY": "orig_gem"}, clear=False),
+        ):
+            _build_bridge_with_optional_overrides(
+                api_keys={"gemini": "AIzaSyOverride123", "groq": "gsk_Override456"},
+                cooldown_providers=None,
+                switch_count=0,
+                logs=[],
+            )
+            self.assertEqual(captured_env["GOOGLE_API_KEY"], "AIzaSyOverride123")
+            self.assertEqual(captured_env["GEMINI_API_KEY"], "AIzaSyOverride123")
+            self.assertEqual(captured_env["GROQ_API_KEY"], "gsk_Override456")
+            self.assertEqual(os.environ.get("GOOGLE_API_KEY"), "orig_gem")
+
+        fake_resolved = MagicMock()
+        fake_resolved.model_name = "gpt-4o"
+        fake_resolved.request = AsyncMock(
+            return_value=ModelResponse(
+                parts=[TextPart(content='{"thought": "Done", "actions": [{"type": "finish", "succeeded": true, "result": "OK"}]}')]
+            )
+        )
+
+        chat_openai_instance = ChatOpenAI("gpt-4o", api_key="sk-test-openai")
+        with (
+            patch("agent_core.extension_planner.construct_agent_llm", return_value=chat_openai_instance),
+            patch("browser_use.llm.resolve_model", return_value=(fake_resolved, {})) as mock_resolve,
+        ):
+            result = asyncio.run(
+                plan_extension_step({
+                    "task": "Check status",
+                    "step": "bad-int",
+                    "max_steps": "bad-max",
+                    "observation": {"url": "https://example.com", "title": "Example", "inputs": [], "items": []},
+                })
+            )
+        mock_resolve.assert_called_once_with(chat_openai_instance)
+        fake_resolved.request.assert_awaited_once()
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["model_info"]["provider"], "openai")
+        self.assertEqual(result["actions"][0]["type"], "finish")
+
+    def test_missing_info_respects_user_slot_and_auth_security_fixes(self):
+        from agent_core.document_context import AttachedDocumentStore, MissingInfoCoordinator
+        from core_config.auth_manager import (
+            create_session_cookie_value,
+            signup_with_email_password,
+            upsert_google_user,
+            verify_token,
+        )
+        from core_config.history_db import ChatHistoryDatabase, UserDatabase
+
+        orig_db = TaskHistoryDatabase.DB_PATH
+        with tempfile.TemporaryDirectory() as td:
+            TaskHistoryDatabase.DB_PATH = Path(td) / "sec_reg.db"
+            TaskHistoryDatabase.initialize()
+            store = AttachedDocumentStore.get_store()
+            store.reset()
+            coord = MissingInfoCoordinator.get_coordinator()
+            coord.reset()
+            try:
+                # 1. MissingInfoCoordinator checks the exact user slot (not 'default')
+                user_slot = "user:usr_slot_test"
+                store.set_document("profile.txt", "name = Alice", slot_key=user_slot)
+                store.set_use_document(True, slot_key=user_slot)
+
+                async def _pause_user_slot():
+                    worker = asyncio.create_task(
+                        coord.pause_for_missing_info("Phone", slot_key=user_slot)
+                    )
+                    await asyncio.sleep(0.03)
+                    store.set_use_document(False, slot_key=user_slot)
+                    coord.resolve_continue()
+                    return await worker
+
+                out = asyncio.run(_pause_user_slot())
+                self.assertIn("Attached Document Mode is now OFF", out)
+
+                # 2. Local session secret does not invalidate when GOOGLE_API_KEY changes
+                with (
+                    patch("core_config.environment_loader.ConfigRegistry.sync_environment"),
+                    patch.dict(
+                        os.environ,
+                        {
+                            "WEB_AGENT_SESSION_SECRET": "",
+                            "AUTH_SECRET": "",
+                            "SESSION_SECRET": "",
+                            "GOOGLE_OAUTH_CLIENT_SECRET": "",
+                            "SUPABASE_SERVICE_ROLE_KEY": "",
+                            "SUPABASE_KEY": "",
+                            "GOOGLE_API_KEY": "",
+                            "GEMINI_API_KEY": "",
+                            "VERCEL": "",
+                        },
+                        clear=False,
+                    ),
+                ):
+                    tok = create_session_cookie_value({"id": "usr_cookie_1", "email": "cookie1@gmail.com", "name": "C1"})
+                    os.environ["GOOGLE_API_KEY"] = "AIzaSyAddedLater"
+                    verified = verify_token(tok)
+                    self.assertIsNotNone(verified)
+                    self.assertEqual(verified["uid"], "usr_cookie_1")
+
+                # 3. Pre-hijacked unverified password account loses password_hash upon Google link
+                res, status = signup_with_email_password(
+                    name="Victim",
+                    email="victimuser99@gmail.com",
+                    password="AttackerPass1!",
+                    check_dns=False,
+                )
+                self.assertEqual(status, 201)
+                upsert_google_user(
+                    google_sub="google-sub-victim",
+                    email="victimuser99@gmail.com",
+                    name="Victim Real",
+                )
+                db_user = UserDatabase.get_by_email("victimuser99@gmail.com")
+                self.assertEqual(db_user["auth_provider"], "google")
+                self.assertIsNone(db_user["password_hash"])
+
+                # 4. DELETE /api/chat/history clears only authenticated user's chat messages
+                client = TestClient(build_server_app())
+                self.assertEqual(client.delete("/api/chat/history").status_code, 401)
+                s_resp = client.post(
+                    "/api/auth/signup",
+                    json={"name": "Chat Clear", "email": "chatclear1@gmail.com", "password": "Password123"},
+                )
+                self.assertEqual(s_resp.status_code, 201)
+                uid = s_resp.json()["user"]["id"]
+                ChatHistoryDatabase.record_turn(user_id=uid, user_message="Hi", assistant_reply="Hello")
+                self.assertEqual(len(client.get("/api/chat/history").json()["messages"]), 2)
+                del_resp = client.delete("/api/chat/history")
+                self.assertEqual(del_resp.status_code, 200)
+                self.assertTrue(del_resp.json()["success"])
+                self.assertEqual(client.get("/api/chat/history").json()["messages"], [])
+            finally:
+                coord.reset()
+                store.reset()
+                TaskHistoryDatabase.DB_PATH = orig_db
+
+    def test_dialogue_alternating_turns_and_provider_credit_attribution(self):
+        # Verify OpenAI credit exhaustion isn't mislabeled as Browser-Use Cloud
+        diag = analyze_provider_exception("OpenAI 402 Payment Required: insufficient credits")
+        self.assertIsNotNone(diag)
+        self.assertEqual(diag["provider_title"], "OpenAI")
+
+        # Verify Anthropic receives strictly alternating user/assistant messages starting with user
+        captured_kwargs = {}
+
+        class _FakeMsgResp:
+            content = [MagicMock(text="Anthropic OK")]
+
+        class _FakeAnthropic:
+            def __init__(self, **_kwargs):
+                self.messages = MagicMock()
+                self.messages.create.side_effect = self._create
+
+            def _create(self, **kwargs):
+                captured_kwargs.update(kwargs)
+                return _FakeMsgResp()
+
+        with (
+            patch(
+                "core_config.environment_loader.ConfigRegistry.lookup_secret",
+                side_effect=lambda k, alt=None: "sk-ant-test" if k == "ANTHROPIC_API_KEY" else None,
+            ),
+            patch("anthropic.Anthropic", _FakeAnthropic),
+        ):
+            reply = asyncio.run(
+                execute_dialogue_query(
+                    "Final question",
+                    [
+                        {"role": "assistant", "text": "Orphan leading assistant"},
+                        {"role": "user", "text": "First user"},
+                        {"role": "user", "text": "Second user"},
+                    ],
+                )
+            )
+        self.assertEqual(reply, "Anthropic OK")
+        msgs = captured_kwargs["messages"]
+        self.assertEqual(msgs[0]["role"], "user")
+        self.assertEqual(len(msgs), 1)
+        self.assertIn("First user", msgs[0]["content"])
+        self.assertIn("Second user", msgs[0]["content"])
+        self.assertIn("Final question", msgs[0]["content"])
+
+    def test_extension_tab_inspector_id_normalization_and_escape_modal_guard(self):
+        node_bin = shutil.which("node")
+        if not node_bin:
+            self.skipTest("Node.js runtime not available")
+
+        inspector_path = os.path.join(suite_directory, "extension", "tab_inspector.js")
+        ui_path = os.path.join(suite_directory, "frontend", "scripts", "orchestrator_ui.js")
+        node_script = r"""
+const assert = require('assert');
+const fs = require('fs');
+const vm = require('vm');
+
+// 1. Verify tab_inspector.js resolves el_1 / in_1 style IDs as well as numeric IDs
+const inspSrc = fs.readFileSync(process.argv[1], 'utf8');
+const fakeEl = {
+  isConnected: true,
+  tagName: 'INPUT',
+  type: 'text',
+  value: '',
+  required: false,
+  matches: (sel) => sel.includes('input'),
+  getAttribute: (k) => (k === 'type' ? 'text' : k === 'aria-label' ? 'Search box' : null),
+  getBoundingClientRect: () => ({ left: 10, top: 10, width: 120, height: 32, right: 130, bottom: 42 }),
+  scrollIntoView() {},
+  focus() {},
+  dispatchEvent() {},
+};
+const inspCtx = {
+  window: {},
+  document: {
+    title: 'Test',
+    readyState: 'complete',
+    body: { innerText: 'Hello' },
+    documentElement: { scrollWidth: 800, scrollHeight: 600 },
+    createTreeWalker: () => {
+      let yielded = false;
+      return { nextNode: () => (yielded ? null : (yielded = true, fakeEl)) };
+    },
+    querySelector: () => null,
+  },
+  location: { href: 'https://example.com' },
+  NodeFilter: { SHOW_ELEMENT: 1 },
+  HTMLInputElement: function() {},
+  HTMLTextAreaElement: function() {},
+  HTMLSelectElement: function() {},
+  Event: function(t) { this.type = t; },
+  KeyboardEvent: function(t) { this.type = t; },
+  CSS: { escape: (s) => s },
+  getComputedStyle: () => ({ paddingLeft: '0', paddingTop: '0' }),
+  Map, Set, Array, Number, String, Boolean, JSON, Math, Object,
+};
+inspCtx.window = inspCtx;
+vm.runInNewContext(inspSrc, inspCtx);
+const snap = inspCtx.window.__webAgentExt.collectSnapshot({});
+assert.strictEqual(snap.inputs[0].id, 1);
+const resSet = inspCtx.window.__webAgentExt.domSetValue('in_1', '', 'laptop', { clear: true, submit: false });
+assert.strictEqual(resSet.ok, true);
+assert.strictEqual(fakeEl.value, 'laptop');
+
+// 2. Verify Escape key does not set setup acknowledged when cloudPermissionsModal is closed
+const uiSrc = fs.readFileSync(process.argv[2], 'utf8');
+const storage = {};
+let keydownHandler = null;
+const makeEl = (id) => ({
+  id, value: '', textContent: '', innerHTML: '', className: '', checked: false, disabled: false,
+  dataset: {}, style: { display: 'none' }, children: [],
+  addEventListener() {}, focus() {}, scrollIntoView() {}, appendChild() {},
+});
+const els = {
+  apiConfigModal: makeEl('apiConfigModal'),
+  unsupportedBrowserModal: makeEl('unsupportedBrowserModal'),
+  cloudPermissionsModal: makeEl('cloudPermissionsModal'),
+  authModal: makeEl('authModal'),
+  useOpenBrowserCheckbox: makeEl('useOpenBrowserCheckbox'),
+  backgroundModeCheckbox: makeEl('backgroundModeCheckbox'),
+  openBrowserSetupNotice: makeEl('openBrowserSetupNotice'),
+  taskDirectiveInputBox: makeEl('taskDirectiveInputBox'),
+  chatQueryInputBox: makeEl('chatQueryInputBox'),
+  authHeaderArea: makeEl('authHeaderArea'),
+  btnOpenAuthModal: makeEl('btnOpenAuthModal'),
+  authUserPill: makeEl('authUserPill'),
+};
+const uiCtx = {
+  console, JSON, encodeURIComponent, setTimeout, clearTimeout, Math, Date, Object, Array, Boolean, Number, String,
+  localStorage: { getItem: (k) => storage[k] || null, setItem: (k, v) => { storage[k] = v; } },
+  window: { location: { hostname: 'web-agent-five.vercel.app', protocol: 'https:' }, addEventListener() {}, postMessage() {} },
+  navigator: { userAgent: 'Mozilla/5.0 Chrome/145.0.0.0' },
+  fetch: async () => ({ ok: true, json: async () => ({}) }),
+  document: {
+    getElementById: (id) => els[id] || null,
+    createElement: (t) => makeEl(t),
+    addEventListener: (ev, fn) => {
+      if (ev === 'DOMContentLoaded') fn();
+      if (ev === 'keydown') keydownHandler = fn;
+    },
+  },
+};
+vm.runInNewContext(uiSrc, uiCtx);
+keydownHandler({ key: 'Escape' });
+assert.strictEqual(storage.web_agent_setup_ext_v1, undefined);
+assert.strictEqual(vm.runInNewContext('unsupportedModalDismissed', uiCtx), false);
+console.log('EXT_AND_MODAL_FIXES_OK');
+"""
+        proc = subprocess.run([node_bin, "-e", node_script, inspector_path, ui_path], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}")
+        self.assertIn("EXT_AND_MODAL_FIXES_OK", proc.stdout)
 
 
 if __name__ == "__main__":

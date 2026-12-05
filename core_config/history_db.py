@@ -48,9 +48,9 @@ class TaskHistoryDatabase:
     def initialize(cls):
         with cls._db_lock:
             with contextlib.closing(cls._get_connection()) as conn:
+                conn.execute("PRAGMA journal_mode=WAL")
+                conn.execute("PRAGMA synchronous=NORMAL")
                 with conn:
-                    conn.execute("PRAGMA journal_mode=WAL")
-                    conn.execute("PRAGMA synchronous=NORMAL")
                     conn.execute("""
                         CREATE TABLE IF NOT EXISTS task_history (
                             id INTEGER PRIMARY KEY AUTOINCREMENT,

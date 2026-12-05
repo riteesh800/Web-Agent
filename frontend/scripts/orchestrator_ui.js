@@ -15,6 +15,7 @@ let cloudBrowserAvailable = true;
 let extensionConnected = false;
 let extensionVersion = '';
 let extensionActiveTabId = null;
+let lastExtensionTaskDirective = '';
 let activeRunMode = 'server';
 let sessionOverrideApiKeys = {};
 let currentAuthUser = null;
@@ -907,9 +908,11 @@ function pingWebAgentExtension() {
     postToWebAgentExtension('WEB_AGENT_EXT_PING', { ts: Date.now() });
 }
 
-function resetTaskControlsToIdle(succeededOutcome) {
+function resetTaskControlsToIdle(succeededOutcome, recordOnServerIfNeeded = false) {
     isTaskRunning = false;
     isStoppingTask = false;
+    const finishedTaskText = lastExtensionTaskDirective;
+    lastExtensionTaskDirective = '';
     activeRunMode = 'server';
     extensionActiveTabId = null;
     const card = document.getElementById('humanVerificationCard');
@@ -930,7 +933,15 @@ function resetTaskControlsToIdle(succeededOutcome) {
         liveTabBtn.style.display = 'none';
     }
     if (typeof succeededOutcome === 'boolean') {
-        fetchTaskHistory();
+        if (recordOnServerIfNeeded && currentAuthUser && finishedTaskText) {
+            fetch('/api/history', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ task: finishedTaskText, succeeded: succeededOutcome }),
+            }).catch(() => {}).finally(() => fetchTaskHistory());
+        } else {
+            fetchTaskHistory();
+        }
     }
 }
 
@@ -1064,7 +1075,7 @@ function handleExtensionWindowMessage(event) {
         if (payload.documentConsumed) {
             clearDocumentAfterQuery(false);
         }
-        resetTaskControlsToIdle(succeeded);
+        resetTaskControlsToIdle(succeeded, !payload.recordedOnServer);
         sendCloudBrowserNotification(
             succeeded ? 'Web Agent — Task Completed' : 'Web Agent — Task Notice',
             resultText.slice(0, 120)
@@ -1074,13 +1085,13 @@ function handleExtensionWindowMessage(event) {
         if (payload.documentConsumed) {
             clearDocumentAfterQuery(false);
         }
-        resetTaskControlsToIdle(false);
+        resetTaskControlsToIdle(false, true);
     } else if (eventType === 'EXT_ERROR') {
         appendLogItem(payload.error || 'Extension execution failed.', 'entry-err');
         if (payload.documentConsumed) {
             clearDocumentAfterQuery(false);
         }
-        resetTaskControlsToIdle(false);
+        resetTaskControlsToIdle(false, true);
     }
 }
 
@@ -1207,22 +1218,24 @@ function applyClientBrowserUi() {
     if (instructions && extensionConnected) instructions.style.display = 'none';
     syncAuthUi();
 
-    if (copyBtn && !copyBtn.textContent.startsWith('Copied!')) {
-        copyBtn.textContent = 'Copy Link';
-    }
-    if (inspectCode) {
-        inspectCode.textContent = browser.inspectUrl;
-    }
-    if (warningLead) {
-        warningLead.innerHTML = '';
-    }
-    if (stepsList) {
-        stepsList.innerHTML = `
-            <li>Copy <code>${escapeHtml(browser.inspectUrl)}</code></li>
-            <li>Open new tab, paste &amp; press <strong>Enter</strong></li>
-            <li>Enable <strong>Allow remote debugging</strong></li>
-            <li>Run task &amp; click <strong>Allow</strong></li>
-        `;
+    if (!remoteHosted) {
+        if (copyBtn && !copyBtn.textContent.startsWith('Copied!')) {
+            copyBtn.textContent = 'Copy Link';
+        }
+        if (inspectCode) {
+            inspectCode.textContent = browser.inspectUrl;
+        }
+        if (warningLead) {
+            warningLead.innerHTML = '';
+        }
+        if (stepsList) {
+            stepsList.innerHTML = `
+                <li>Copy <code>${escapeHtml(browser.inspectUrl)}</code></li>
+                <li>Open new tab, paste &amp; press <strong>Enter</strong></li>
+                <li>Enable <strong>Allow remote debugging</strong></li>
+                <li>Run task &amp; click <strong>Allow</strong></li>
+            `;
+        }
     }
 }
 
@@ -2124,6 +2137,16 @@ async function uploadDocumentFile(file) {
         attachedDocumentState.rawContent = textContent;
         applyDocumentStatusFromServer(packet);
         showDocumentUploadFeedback(`Attached "${packet.filename}"`, false);
+        if (activeRunMode === 'extension' && isTaskRunning) {
+            postToWebAgentExtension('WEB_AGENT_EXT_DOC_UPDATE', {
+                document: {
+                    enabled: Boolean(attachedDocumentState.useDocument),
+                    name: attachedDocumentState.filename || '',
+                    doc_id: attachedDocumentState.docId || null,
+                    content: attachedDocumentState.useDocument ? (attachedDocumentState.rawContent || '') : '',
+                },
+            });
+        }
         return true;
     } catch (networkErr) {
         showDocumentUploadFeedback(`Upload error: ${networkErr.message}`, true);
@@ -2306,6 +2329,7 @@ function triggerBrowserWorkflow() {
     }
 
     if (useExtensionBridge) {
+        lastExtensionTaskDirective = directiveQuery;
         const cleanSessionKeys = {};
         for (const [k, v] of Object.entries(sessionOverrideApiKeys || {})) {
             if (v && typeof v === 'string' && !v.includes('...')) {
@@ -2644,8 +2668,8 @@ function sanitizeRenderedHtml(htmlString) {
     return String(htmlString || '')
         .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '')
         .replace(/<\/?(?:iframe|object|embed|form|meta|base|link|style)\b[^>]*>/gi, '')
-        .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-        .replace(/(href|src|action)\s*=\s*(["'])\s*(?:javascript|vbscript|data:text\/html)\s*:[^"']*\2/gi, '$1=$2#$2');
+        .replace(/([\s/])on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '$1')
+        .replace(/(href|src|action|formaction|xlink:href)\s*=\s*(?:(["'])\s*(?:javascript|vbscript|data:text\/html)\s*:[^"']*\2|(?:javascript|vbscript|data:text\/html)\s*:[^\s>]*)/gi, '$1="#"');
 }
 
 function renderSafeMarkdown(rawText) {
@@ -2791,6 +2815,9 @@ function clearContextMemory() {
 
 function resetDialogueHistory() {
     conversationHistoryRecords = [];
+    if (currentAuthUser) {
+        fetch('/api/chat/history', { method: 'DELETE' }).catch(() => {});
+    }
     const threadDisplay = document.getElementById('chatThreadDisplay');
     if (!threadDisplay) return;
     threadDisplay.innerHTML = `
@@ -2955,10 +2982,14 @@ document.addEventListener('DOMContentLoaded', () => {
 
     document.addEventListener('keydown', (keyboardEvent) => {
         if (keyboardEvent.key === 'Escape') {
-            closeApiModal();
-            closeUnsupportedBrowserModal();
-            closeCloudPermissionsModal(true);
-            closeAuthModal();
+            const isVisibleModal = (id) => {
+                const el = document.getElementById(id);
+                return Boolean(el && el.style && el.style.display && el.style.display !== 'none');
+            };
+            if (isVisibleModal('apiConfigModal')) closeApiModal();
+            if (isVisibleModal('unsupportedBrowserModal')) closeUnsupportedBrowserModal();
+            if (isVisibleModal('cloudPermissionsModal')) closeCloudPermissionsModal(true);
+            if (isVisibleModal('authModal')) closeAuthModal();
         }
     });
 
@@ -2977,7 +3008,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const promptTextareaField = document.getElementById('chatQueryInputBox');
     if (promptTextareaField) {
         promptTextareaField.addEventListener('keydown', (keyboardEvent) => {
-            if (keyboardEvent.key === 'Enter' && !keyboardEvent.shiftKey) {
+            if (keyboardEvent.key === 'Enter' && !keyboardEvent.shiftKey && !keyboardEvent.isComposing) {
                 keyboardEvent.preventDefault();
                 sendUserQuery();
             }

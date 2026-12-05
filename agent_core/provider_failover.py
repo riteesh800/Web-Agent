@@ -1538,16 +1538,20 @@ def analyze_provider_exception(failure_reason: Any) -> Optional[dict]:
     service_provider_title = "AI Service Provider"
     if "openrouter" in lowered_text or "sk-or-v1-" in lowered_text:
         service_provider_title = "OpenRouter"
-    elif "gemini" in lowered_text or "google" in lowered_text or resource_depleted_flag:
+    elif "gemini" in lowered_text or "google" in lowered_text:
         service_provider_title = "Google Gemini"
     elif "groq" in lowered_text or "gsk_" in lowered_text or "qwen" in lowered_text:
         service_provider_title = "Groq"
-    elif "browser_use" in lowered_text or payment_needed_flag:
+    elif "browser_use" in lowered_text or "browser use" in lowered_text:
         service_provider_title = "Browser-Use Cloud"
     elif "openai" in lowered_text or "gpt" in lowered_text:
         service_provider_title = "OpenAI"
     elif "anthropic" in lowered_text or "claude" in lowered_text:
         service_provider_title = "Anthropic Claude"
+    elif resource_depleted_flag:
+        service_provider_title = "Google Gemini"
+    elif payment_needed_flag:
+        service_provider_title = "Browser-Use Cloud"
 
     classification = "rate_limit"
     if payment_needed_flag:
@@ -1644,30 +1648,41 @@ async def execute_dialogue_query(
             raise router_fault
         raise RuntimeError("OpenRouter returned empty payload")
 
+    def _build_alternating_turns(assistant_tag: str, include_brief: bool = True) -> list[tuple[str, str]]:
+        turns: list[tuple[str, str]] = []
+        if include_brief and context_brief:
+            turns.append((
+                "user",
+                "You are an AI research consultant. The user performed automated web research.\n"
+                f"RESEARCH BRIEF:\n{context_brief}\n\n"
+                "Answer user questions accurately based on this brief.",
+            ))
+            turns.append((assistant_tag, "Understood. Ready to consult based on the research brief."))
+        for past_item in clean_history:
+            role = "user" if past_item.get("role") == "user" else assistant_tag
+            text = str(past_item.get("text", "")).strip()
+            if not text:
+                continue
+            if not turns and role != "user":
+                continue
+            if turns and turns[-1][0] == role:
+                turns[-1] = (role, f"{turns[-1][1]}\n\n{text}")
+            else:
+                turns.append((role, text))
+        if turns and turns[-1][0] == "user":
+            turns[-1] = ("user", f"{turns[-1][1]}\n\n{prompt_query}")
+        else:
+            turns.append(("user", prompt_query))
+        return turns
+
     def _invoke_gemini() -> str:
         from google import genai
 
         remote_client = genai.Client(api_key=google_secret)
-        inbound_context = []
-        if context_brief:
-            inbound_context.append({
-                "role": "user",
-                "parts": [{
-                    "text": (
-                        "You are an AI research consultant. The user performed automated web research.\n"
-                        f"RESEARCH BRIEF:\n{context_brief}\n\n"
-                        "Answer user questions accurately based on this brief."
-                    ),
-                }],
-            })
-            inbound_context.append({
-                "role": "model",
-                "parts": [{"text": "Understood. Ready to consult based on the research brief."}],
-            })
-        for past_item in clean_history:
-            speaker_tag = "user" if past_item.get("role") == "user" else "model"
-            inbound_context.append({"role": speaker_tag, "parts": [{"text": str(past_item.get("text", ""))}]})
-        inbound_context.append({"role": "user", "parts": [{"text": prompt_query}]})
+        inbound_context = [
+            {"role": role, "parts": [{"text": text}]}
+            for role, text in _build_alternating_turns("model", include_brief=True)
+        ]
 
         gemini_fault: Optional[Exception] = None
         for gemini_candidate in [DEFAULT_GEMINI_MODEL, "gemini-3.5-flash-lite", "gemini-flash-latest"]:
@@ -1735,13 +1750,9 @@ async def execute_dialogue_query(
             else ""
         )
         messages = [
-            {
-                "role": "user" if item.get("role") == "user" else "assistant",
-                "content": str(item.get("text", "")),
-            }
-            for item in clean_history
+            {"role": role, "content": text}
+            for role, text in _build_alternating_turns("assistant", include_brief=False)
         ]
-        messages.append({"role": "user", "content": prompt_query})
         kwargs: Dict[str, Any] = {
             "model": "claude-sonnet-4-6",
             "max_tokens": 1024,

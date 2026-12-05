@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Tuple
 from urllib.parse import urlparse
 
-from core_config.environment_loader import configure_serverless_runtime_dirs, is_serverless_environment
+from core_config.environment_loader import ConfigRegistry, configure_serverless_runtime_dirs, is_serverless_environment
 
 configure_serverless_runtime_dirs()
 
@@ -306,7 +306,10 @@ def build_verification_controller(
     async def pause_for_human_verification(reason: str = "CAPTCHA or security challenge detected") -> str:
         if (reason or "").strip().startswith("MISSING_DOC_INFO:") and AttachedDocumentStore.get_store().is_enabled(slot_key=resolved_slot):
             missing = reason.split(":", 1)[1].strip()
-            return await MissingInfoCoordinator.get_coordinator().pause_for_missing_info(missing_fields=missing)
+            return await MissingInfoCoordinator.get_coordinator().pause_for_missing_info(
+                missing_fields=missing,
+                slot_key=resolved_slot,
+            )
         coordinator = HumanVerificationCoordinator.get_coordinator()
         return await coordinator.pause_for_verification(reason)
 
@@ -346,6 +349,7 @@ def build_verification_controller(
             return await MissingInfoCoordinator.get_coordinator().pause_for_missing_info(
                 missing_fields=missing_fields,
                 details=details,
+                slot_key=resolved_slot,
             )
 
     return controller
@@ -991,7 +995,7 @@ async def ensure_edge_debugging_ready(
 def detect_open_browser_debugging(target_browser: Optional[str] = None) -> Dict[str, Any]:
     """Check whether the requested browser (or Chrome/Edge/Brave) currently has remote debugging enabled."""
     is_serverless = bool(os.getenv("VERCEL") or os.getenv("AWS_LAMBDA_FUNCTION_NAME"))
-    cloud_browser_available = bool(os.getenv("BROWSER_USE_API_KEY", "").strip())
+    cloud_browser_available = bool(ConfigRegistry.lookup_secret("BROWSER_USE_API_KEY"))
 
     if target_browser:
         try:
@@ -1326,7 +1330,11 @@ class BrowserSessionManager:
             session_kind = getattr(self.active_session, "kind", None)
             session_headless = getattr(self.active_session, "headless", None)
             needs_replace = session_kind != target_kind or (
-                target_kind == "chromium" and session_headless != background_operation
+                target_kind == "chromium"
+                and (
+                    session_headless != background_operation
+                    or (active_bid and self.active_browser_id and active_bid != self.active_browser_id)
+                )
             )
             if not needs_replace and target_kind == "cdp":
                 current_cdp_url = getattr(self.active_session, "cdp_url", None)
@@ -1384,7 +1392,7 @@ class BrowserSessionManager:
                     try:
                         browser_exe = find_browser_executable(None)
                     except RuntimeError:
-                        if os.getenv("BROWSER_USE_API_KEY", "").strip():
+                        if ConfigRegistry.lookup_secret("BROWSER_USE_API_KEY"):
                             self.active_session = Browser(use_cloud=True, live_view=False, keep_alive=True, **cloud_kwargs)
                             self.active_mode = "cloud"
                             self.active_browser_id = "cloud"
@@ -1435,9 +1443,12 @@ class BrowserSessionManager:
                     extracted_summary = tail_msg.strip()
 
         agent_success = getattr(execution_output, "success", None)
+        has_errors_fn = getattr(execution_output, "has_errors", None)
+        has_errors = bool(has_errors_fn()) if callable(has_errors_fn) else bool(has_errors_fn)
+        step_count = getattr(execution_output, "steps", 0)
         is_valid_run = (
             status == "completed"
-            and not execution_output.has_errors()
+            and not has_errors
             and bool(extracted_summary)
             and (agent_success is not False)
         )
@@ -1459,9 +1470,9 @@ class BrowserSessionManager:
             elif status == "timeout":
                 extracted_summary = "⏱️ **Operation Timed Out**"
             elif status == "max_steps":
-                extracted_summary = f"⚠️ **Step Limit Reached:** Completed {execution_output.steps} iterations without final yield."
+                extracted_summary = f"⚠️ **Step Limit Reached:** Completed {step_count} iterations without final yield."
             else:
-                extracted_summary = f"Notice: Process finished in {execution_output.steps} steps without returning text."
+                extracted_summary = f"Notice: Process finished in {step_count} steps without returning text."
             is_valid_run = False
 
         return extracted_summary, is_valid_run

@@ -139,11 +139,13 @@ def _click_node_by_id(backend_node_id: int) -> dict[str, Any]:
                 const hitHost = hit.closest ? hit.closest(interactive) : null;
                 if (el.contains(hit) || hit.contains(el) || (elHost && hitHost && elHost === hitHost)) {
                     let px = vx, py = vy;
-                    for (let w = el.ownerDocument.defaultView; w && w.frameElement; w = w.parent) {
-                        const f = w.frameElement, fr = f.getBoundingClientRect(), cs = getComputedStyle(f);
-                        px += fr.left + f.clientLeft + (parseFloat(cs.paddingLeft) || 0);
-                        py += fr.top + f.clientTop + (parseFloat(cs.paddingTop) || 0);
-                    }
+                    try {
+                        for (let w = el.ownerDocument && el.ownerDocument.defaultView; w && w.frameElement; w = w.parent) {
+                            const f = w.frameElement, fr = f.getBoundingClientRect(), cs = getComputedStyle(f);
+                            px += fr.left + f.clientLeft + (parseFloat(cs.paddingLeft) || 0);
+                            py += fr.top + f.clientTop + (parseFloat(cs.paddingTop) || 0);
+                        }
+                    } catch {}
                     const label = (el.innerText || el.getAttribute('aria-label') || el.value || '').replace(/\s+/g, ' ').trim().slice(0, 80);
                     return {ok: true, x: px, y: py, label};
                 }
@@ -284,11 +286,13 @@ def _find_and_prepare_target(query: str) -> dict[str, Any]:
             }}
 
             let [px, py] = chosenPt;
-            for (let w = chosen.ownerDocument.defaultView; w && w.frameElement; w = w.parent) {{
-                const f = w.frameElement, fr = f.getBoundingClientRect(), cs = getComputedStyle(f);
-                px += fr.left + f.clientLeft + (parseFloat(cs.paddingLeft) || 0);
-                py += fr.top + f.clientTop + (parseFloat(cs.paddingTop) || 0);
-            }}
+            try {{
+                for (let w = chosen.ownerDocument && chosen.ownerDocument.defaultView; w && w.frameElement; w = w.parent) {{
+                    const f = w.frameElement, fr = f.getBoundingClientRect(), cs = getComputedStyle(f);
+                    px += fr.left + f.clientLeft + (parseFloat(cs.paddingLeft) || 0);
+                    py += fr.top + f.clientTop + (parseFloat(cs.paddingTop) || 0);
+                }}
+            }} catch {{}}
             const label = (chosen.innerText || chosen.getAttribute('aria-label') || chosen.value || '').replace(/\\s+/g, ' ').trim().slice(0, 80);
             return {{ok: true, x: px, y: py, label}};
         }})()"""
@@ -362,11 +366,13 @@ def dom_overview(query: str = "", max_items: int = 80) -> str:
             const coords = (el) => {{
                 const r = el.getBoundingClientRect();
                 let x = r.left + r.width / 2, y = r.top + r.height / 2;
-                for (let w = el.ownerDocument.defaultView; w && w.frameElement; w = w.parent) {{
-                    const f = w.frameElement, fr = f.getBoundingClientRect(), cs = getComputedStyle(f);
-                    x += fr.left + f.clientLeft + (parseFloat(cs.paddingLeft) || 0);
-                    y += fr.top + f.clientTop + (parseFloat(cs.paddingTop) || 0);
-                }}
+                try {{
+                    for (let w = el.ownerDocument && el.ownerDocument.defaultView; w && w.frameElement; w = w.parent) {{
+                        const f = w.frameElement, fr = f.getBoundingClientRect(), cs = getComputedStyle(f);
+                        x += fr.left + f.clientLeft + (parseFloat(cs.paddingLeft) || 0);
+                        y += fr.top + f.clientTop + (parseFloat(cs.paddingTop) || 0);
+                    }}
+                }} catch {{}}
                 return [Math.round(x), Math.round(y)];
             }};
 
@@ -528,11 +534,13 @@ def inspect_visual_grid(filter_text: str = "") -> str:
                 );
                 const selected = el.getAttribute('aria-selected') === 'true' || /selected|active/i.test(cls);
                 let cx = r.left + r.width / 2, cy = r.top + r.height / 2;
-                for (let w = el.ownerDocument.defaultView; w && w.frameElement; w = w.parent) {{
-                    const f = w.frameElement, fr = f.getBoundingClientRect(), cs = getComputedStyle(f);
-                    cx += fr.left + f.clientLeft + (parseFloat(cs.paddingLeft) || 0);
-                    cy += fr.top + f.clientTop + (parseFloat(cs.paddingTop) || 0);
-                }}
+                try {{
+                    for (let w = el.ownerDocument && el.ownerDocument.defaultView; w && w.frameElement; w = w.parent) {{
+                        const f = w.frameElement, fr = f.getBoundingClientRect(), cs = getComputedStyle(f);
+                        cx += fr.left + f.clientLeft + (parseFloat(cs.paddingLeft) || 0);
+                        cy += fr.top + f.clientTop + (parseFloat(cs.paddingTop) || 0);
+                    }}
+                }} catch {{}}
                 cx = Math.round(cx); cy = Math.round(cy);
                 const key = `${{cx}},${{cy}}`;
                 if (seen.has(key)) continue;

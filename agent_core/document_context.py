@@ -365,9 +365,10 @@ class MissingInfoCoordinator:
         if not self.active_gate.is_set():
             await self.active_gate.wait()
 
-    async def pause_for_missing_info(self, missing_fields: str = "", details: str = "") -> str:
+    async def pause_for_missing_info(self, missing_fields: str = "", details: str = "", slot_key: str = "default") -> str:
         clean_fields = (missing_fields or "").strip() or "Unspecified question/field"
         clean_details = (details or "").strip()
+        resolved_slot = (slot_key or "default").strip() or "default"
         warning_message = MISSING_INFO_WARNING_TEMPLATE
 
         self.is_waiting = True
@@ -388,7 +389,7 @@ class MissingInfoCoordinator:
 
         try:
             await self._wait_for_gate_or_remote_signal()
-            if not AttachedDocumentStore.get_store().is_enabled():
+            if not AttachedDocumentStore.get_store().is_enabled(slot_key=resolved_slot):
                 return (
                     "User pressed Continue and Attached Document Mode is now OFF. "
                     "Re-inspect the page DOM without overwriting user-entered fields and continue the task normally."

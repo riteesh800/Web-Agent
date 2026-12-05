@@ -1,4 +1,5 @@
 import asyncio
+import html
 import inspect
 import io
 import json
@@ -230,15 +231,16 @@ async def auth_google_start_action(incoming_call):
     except RuntimeError as cfg_err:
         err_msg = json.dumps(str(cfg_err))
         if mode == "popup":
-            html = (
+            escaped_err = html.escape(str(cfg_err))
+            html_body = (
                 "<!DOCTYPE html><html><body style='background:#0b0f19;color:#f1f5f9;font-family:sans-serif;padding:24px;'>"
-                f"<p>{str(cfg_err)}</p>"
+                f"<p>{escaped_err}</p>"
                 "<script>try{if(window.opener){window.opener.postMessage({type:'WEB_AGENT_AUTH_ERROR',error:"
                 + err_msg
                 + "},window.location.origin);}setTimeout(()=>window.close(),1500);}catch(e){}</script>"
                 "</body></html>"
             )
-            return HTMLResponse(html, status_code=503)
+            return HTMLResponse(html_body, status_code=503)
         return JSONResponse({"status": "error", "error": str(cfg_err)}, status_code=503)
 
     resp = RedirectResponse(url=auth_url, status_code=302)
@@ -346,6 +348,17 @@ async def get_chat_history_action(incoming_call):
         )
     except Exception as caught_fault:
         return JSONResponse({"error": str(caught_fault), "messages": []}, status_code=500)
+
+
+async def delete_chat_history_action(incoming_call):
+    try:
+        user = resolve_user_from_request(incoming_call)
+        if not user:
+            return JSONResponse({"success": False, "auth_required": True}, status_code=401)
+        ChatHistoryDatabase.clear_user_history(user_id=user["id"])
+        return JSONResponse({"success": True, "messages": []})
+    except Exception as caught_fault:
+        return JSONResponse({"success": False, "error": str(caught_fault)}, status_code=500)
 
 
 async def test_key_action(incoming_call):
@@ -1094,7 +1107,8 @@ async def browser_agent_stream(incoming_call):
                 return await navigation_agent.run(**run_kwargs)
 
             async_worker = asyncio.create_task(_execute_pipeline())
-            task_coordinator.attach_task(run_id, async_worker)
+            if hasattr(task_coordinator, "attach_task"):
+                task_coordinator.attach_task(run_id, async_worker)
 
             last_remote_stop_poll = 0.0
             last_sse_emit = time.monotonic()
@@ -1460,6 +1474,7 @@ def build_server_app():
         Route("/api/auth/google/start", auth_google_start_action, methods=["GET"]),
         Route("/api/auth/google/callback", auth_google_callback_action, methods=["GET"]),
         Route("/api/chat/history", get_chat_history_action, methods=["GET"]),
+        Route("/api/chat/history", delete_chat_history_action, methods=["DELETE"]),
         Route("/api/run", browser_agent_stream, methods=["GET"]),
         Route("/api/stop", stop_browser_task_action, methods=["POST"]),
         Route("/api/resume-verification", resume_verification_action, methods=["POST"]),

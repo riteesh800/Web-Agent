@@ -447,12 +447,20 @@ async function openAdjacentWorkingTab(run, url, activate) {
   const windowId = ctrlTab ? ctrlTab.windowId : run.controllerWindowId;
   const baseIndex = ctrlTab ? ctrlTab.index + 1 : 1;
 
-  const created = await chrome.tabs.create({
-    windowId,
-    index: baseIndex,
-    url: url || 'about:blank',
-    active: Boolean(activate),
-  });
+  let created = null;
+  try {
+    created = await chrome.tabs.create({
+      windowId,
+      index: baseIndex,
+      url: url || 'about:blank',
+      active: Boolean(activate),
+    });
+  } catch (_err) {
+    created = await chrome.tabs.create({
+      url: url || 'about:blank',
+      active: Boolean(activate),
+    });
+  }
 
   run.managedTabIds.add(created.id);
   run.activeTabId = created.id;
@@ -622,12 +630,10 @@ async function executeSingleAction(run, action) {
     const label = (prep && prep.label) || hint || targetId || 'input';
 
     let typedOk = false;
-    if (prep && prep.ok && typeof prep.x === 'number' && typeof prep.y === 'number') {
+    if (clear && prep && prep.ok && typeof prep.x === 'number' && typeof prep.y === 'number') {
       try {
         await clickCoordsViaCdp(run, tabId, prep.x, prep.y);
-        if (clear) {
-          await callInspector(tabId, 'domSetValue', [targetId, hint, '', { clear: true, submit: false }]);
-        }
+        await callInspector(tabId, 'domSetValue', [targetId, hint, '', { clear: true, submit: false }]);
         if (value) {
           await sendCdpCommand(run, tabId, 'Input.insertText', { text: value }, 4000);
         }
@@ -850,6 +856,7 @@ async function runTaskLoop(run) {
             steps: stepNum,
             model: run.currentModelLabel || '',
             tabId: run.activeTabId,
+            recordedOnServer: true,
             documentConsumed: Boolean(plan.document_consumed || (run.documentState && run.documentState.enabled)),
           });
           return;
@@ -926,12 +933,14 @@ async function runTaskLoop(run) {
     }
 
     if (run.abortController.signal.aborted) {
-      emitToController(run, {
-        type: 'EXT_STOPPED',
-        result: 'Stopped by user.',
-        tabId: run.activeTabId,
-        documentConsumed: Boolean(run.documentState && run.documentState.enabled),
-      });
+      if (!run.superseded) {
+        emitToController(run, {
+          type: 'EXT_STOPPED',
+          result: 'Stopped by user.',
+          tabId: run.activeTabId,
+          documentConsumed: Boolean(run.documentState && run.documentState.enabled),
+        });
+      }
       return;
     }
 
@@ -942,9 +951,13 @@ async function runTaskLoop(run) {
       steps: run.maxSteps,
       model: run.currentModelLabel || '',
       tabId: run.activeTabId,
+      recordedOnServer: false,
       documentConsumed: Boolean(run.documentState && run.documentState.enabled),
     });
   } catch (err) {
+    if (run.superseded) {
+      return;
+    }
     if (run.abortController.signal.aborted || (err && err.name === 'AbortError')) {
       emitToController(run, {
         type: 'EXT_STOPPED',
@@ -963,7 +976,7 @@ async function runTaskLoop(run) {
       });
     }
   } finally {
-    if (run.documentState && run.documentState.enabled && !run.documentConsumedServerSide) {
+    if (!run.superseded && run.documentState && run.documentState.enabled && !run.documentConsumedServerSide) {
       try {
         await fetch(`${run.apiBase}/api/document`, {
           method: 'DELETE',
@@ -974,8 +987,8 @@ async function runTaskLoop(run) {
       }
     }
     await detachAllDebuggers(run);
-    await persistSessionSummary(createIdleSummary());
     if (activeRun === run) {
+      await persistSessionSummary(createIdleSummary());
       activeRun = null;
     }
   }
@@ -1068,6 +1081,7 @@ chrome.runtime.onConnect.addListener((port) => {
       }
 
       if (activeRun) {
+        activeRun.superseded = true;
         stopActiveRun('Superseded by a new task.');
         await sleep(200);
       }
@@ -1105,6 +1119,7 @@ chrome.runtime.onConnect.addListener((port) => {
         currentModelLabel: '',
         pausedType: null,
         pauseResolver: null,
+        superseded: false,
         step: 0,
       };
 

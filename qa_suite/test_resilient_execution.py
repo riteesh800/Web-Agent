@@ -363,6 +363,7 @@ class TestNavigationAndFailoverResilience(unittest.TestCase):
         fake_task_coord = SimpleNamespace(
             stop_requested=False,
             begin_run=lambda: ("run-test", asyncio.Event()),
+            attach_task=lambda rid, task: None,
             finish_run=lambda run_id: None,
         )
 
@@ -384,6 +385,7 @@ class TestNavigationAndFailoverResilience(unittest.TestCase):
                 response = client.get("/api/run", params={"task": "Search movie tickets and stop at payment page"})
 
             self.assertEqual(response.status_code, 200)
+            self.assertIn("Reached checkout payment page", response.text)
             self.assertEqual(len(captured_agent_kwargs), 1)
             kwargs = captured_agent_kwargs[0]
             self.assertEqual(kwargs.get("reasoning"), "medium")

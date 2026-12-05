@@ -398,6 +398,13 @@ def _extract_response_text(response: Any) -> str:
     return str(response or "").strip()
 
 
+def _safe_int(value: Any, default: int) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
 def _build_bridge_with_optional_overrides(
     *,
     api_keys: Optional[Dict[str, str]],
@@ -417,10 +424,16 @@ def _build_bridge_with_optional_overrides(
     if isinstance(api_keys, dict) and api_keys:
         for provider_key, token_val in api_keys.items():
             clean_token = str(token_val or "").strip()
-            env_var = VaultManager.PROVIDER_VAR_MAP.get(str(provider_key or "").strip().lower())
+            mapped = VaultManager.PROVIDER_VAR_MAP.get(str(provider_key or "").strip().lower())
+            env_var = mapped[0] if isinstance(mapped, tuple) else mapped
             if env_var and clean_token:
-                saved_env[env_var] = os.environ.get(env_var)
-                os.environ[env_var] = clean_token
+                vars_to_set = [env_var]
+                if env_var == "GOOGLE_API_KEY":
+                    vars_to_set.append("GEMINI_API_KEY")
+                for target_var in vars_to_set:
+                    if target_var not in saved_env:
+                        saved_env[target_var] = os.environ.get(target_var)
+                    os.environ[target_var] = clean_token
 
     try:
         bridge = construct_agent_llm(
@@ -436,7 +449,7 @@ def _build_bridge_with_optional_overrides(
                 os.environ[env_var] = prev_val
 
     if isinstance(bridge, ResilientModelBridge):
-        bridge.switch_count = max(0, int(switch_count or 0))
+        bridge.switch_count = max(0, _safe_int(switch_count, 0))
         if isinstance(cooldown_providers, dict):
             now_mono = time.monotonic()
             for slot in bridge.providers:
@@ -506,15 +519,15 @@ async def plan_extension_step(
     if not task:
         return {"status": "error", "error": "Task prompt cannot be empty."}
 
-    step = max(1, int(payload.get("step") or 1))
-    max_steps = max(1, min(45, int(payload.get("max_steps") or 20)))
+    step = max(1, _safe_int(payload.get("step"), 1))
+    max_steps = max(1, min(45, _safe_int(payload.get("max_steps"), 20)))
     observation = payload.get("observation") if isinstance(payload.get("observation"), dict) else {}
     history = payload.get("history") if isinstance(payload.get("history"), list) else []
     chat_history = payload.get("chat_history") if isinstance(payload.get("chat_history"), list) else []
     user_notes = payload.get("user_notes") if isinstance(payload.get("user_notes"), list) else []
     tabs = payload.get("tabs") if isinstance(payload.get("tabs"), list) else []
     cooldowns_in = payload.get("cooldown_providers") if isinstance(payload.get("cooldown_providers"), dict) else {}
-    switch_count_in = int(payload.get("switch_count") or 0)
+    switch_count_in = max(0, _safe_int(payload.get("switch_count"), 0))
     api_keys = payload.get("api_keys") if isinstance(payload.get("api_keys"), dict) else None
 
     logs: List[str] = []
@@ -592,22 +605,59 @@ async def plan_extension_step(
             "cooldown_providers": cooldowns_out,
         }
     else:
-        # Fallback for direct ChatOpenAI / ChatAnthropic instances if constructed.
-        lc_messages = [
-            {"role": "system", "content": EXTENSION_PLANNER_SYSTEM_PROMPT},
-            {"role": "user", "content": user_text},
-        ]
-        raw_resp = await bridge.ainvoke(lc_messages)
-        raw_text = _extract_response_text(raw_resp)
+        # Fallback for direct ChatOpenAI / ChatAnthropic instances or Pydantic AI Models.
+        req_params = ModelRequestParameters(output_mode="text", allow_text_output=True)
+        provider_id = "custom"
         model_name = str(getattr(bridge, "model_name", None) or getattr(bridge, "model", "ai"))
+        if hasattr(bridge, "request"):
+            model_response = await bridge.request(
+                messages,
+                ModelSettings(temperature=0.1, max_tokens=2048),
+                req_params,
+            )
+            raw_text = _extract_response_text(model_response)
+            provider_id = str(getattr(bridge, "system", None) or "custom")
+        elif hasattr(bridge, "pydantic_model"):
+            from browser_use.llm import resolve_model
+
+            resolved_model, extra_settings = resolve_model(bridge)
+            merged_settings: Dict[str, Any] = {"max_tokens": 2048}
+            if type(bridge).__name__ != "ChatAnthropic":
+                merged_settings["temperature"] = 0.1
+            if isinstance(extra_settings, dict):
+                merged_settings.update(extra_settings)
+            model_response = await resolved_model.request(
+                messages,
+                ModelSettings(**merged_settings),
+                req_params,
+            )
+            raw_text = _extract_response_text(model_response)
+            model_name = str(getattr(resolved_model, "model_name", None) or model_name)
+            cls_name = type(bridge).__name__
+            if cls_name == "ChatOpenAI":
+                provider_id = "openai"
+            elif cls_name == "ChatAnthropic":
+                provider_id = "anthropic"
+            elif cls_name == "ChatGoogle":
+                provider_id = "gemini"
+        elif hasattr(bridge, "ainvoke"):
+            lc_messages = [
+                {"role": "system", "content": EXTENSION_PLANNER_SYSTEM_PROMPT},
+                {"role": "user", "content": user_text},
+            ]
+            raw_resp = await bridge.ainvoke(lc_messages)
+            raw_text = _extract_response_text(raw_resp)
+        else:
+            raise RuntimeError(f"Unsupported model bridge instance: {type(bridge).__name__}")
+
         model_info = {
-            "provider": "custom",
-            "provider_label": PROVIDER_LABELS.get("custom", "AI Provider"),
+            "provider": provider_id,
+            "provider_label": PROVIDER_LABELS.get(provider_id, "AI Provider"),
             "model": model_name,
             "switch_count": switch_count_in,
         }
         provider_state = {
-            "active_provider": "custom",
+            "active_provider": provider_id,
             "switch_count": switch_count_in,
             "cooldown_providers": {},
         }
