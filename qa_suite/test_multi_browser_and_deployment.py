@@ -621,6 +621,172 @@ console.log('BOOT_GATE_OK');
         self.assertEqual(proc.returncode, 0, f"Pre-paint boot gate failed:\n{proc.stdout}\n{proc.stderr}")
         self.assertIn("BOOT_GATE_OK", proc.stdout)
 
+    def test_remote_permission_gate_blocks_until_all_permissions_granted(self):
+        node_bin = shutil.which("node")
+        if not node_bin:
+            self.skipTest("Node.js not available")
+
+        script_path = os.path.join(suite_directory, "frontend", "scripts", "orchestrator_ui.js")
+        node_script = r"""
+const assert = require('assert');
+const fs = require('fs');
+const vm = require('vm');
+
+const source = fs.readFileSync(process.argv[1], 'utf8');
+const elements = {};
+function makeEl(id) {
+    return {
+        id, value: '', checked: id === 'useOpenBrowserCheckbox', disabled: false, dataset: {},
+        textContent: '', innerHTML: '', className: '', title: '',
+        style: { display: (id.includes('Modal') ? 'none' : '') },
+        children: [], scrollTop: 0, scrollHeight: 0,
+        addEventListener() {}, appendChild(c) { this.children.push(c); },
+        focus() {}, scrollIntoView() {}, classList: { add() {}, remove() {}, toggle() {} },
+    };
+}
+[
+    'taskDirectiveInputBox', 'startExecutionButton', 'stopExecutionButton',
+    'liveTerminalCard', 'summaryDisplayCard', 'summaryContentContainer', 'summaryStatusHeading',
+    'humanVerificationCard', 'missingInfoWarningCard', 'logsDisplaySection',
+    'useOpenBrowserCheckbox', 'useOpenBrowserLabel', 'backgroundModeCheckbox',
+    'openBrowserSetupNotice', 'openBrowserStatusBadge', 'openBrowserTitleText',
+    'btnDownloadExtension', 'btnOpenLiveTab', 'btnOpenCloudPerms',
+    'btnOpenBrowserInspect', 'btnCopyEdgeInspect', 'btnRecheckBrowserStatus',
+    'cloudReadyNote', 'openBrowserInstructions', 'permissionStepsList',
+    'cloudPermissionsModal', 'cloudPermsFeedbackBox', 'btnAllowCloudPerms',
+    'modalExtensionCard', 'permExtBadge', 'btnModalDownloadExt', 'btnCopyModalExtUrl',
+    'modalExtInstallSteps', 'modalExtPageCode',
+    'permPopupBadge', 'permNotifyBadge', 'permClipboardBadge',
+    'unsupportedBrowserBanner', 'unsupportedBrowserModal', 'toastContainer',
+    'navBrowserBadge', 'browserIdentityPill', 'browserIdentityDot', 'browserIdentityText',
+    'activeModelPill', 'activeModelPillText', 'liveActiveModelBadge', 'engineChainPill',
+    'taskHistoryContainer', 'taskHistoryList', 'authHeaderArea', 'btnOpenAuthModal', 'authUserPill',
+    'documentAuthLockBox', 'documentDropZone', 'useAttachedDocToggle',
+].forEach((id) => { elements[id] = makeEl(id); });
+
+const streams = [];
+const postedMessages = [];
+const windowListeners = {};
+const mockStorage = {};
+let notificationPerm = 'default';
+let notificationShouldGrant = false;
+let popupShouldAllow = false;
+
+class MockEventSource {
+    constructor(url) { this.url = url; streams.push(this); }
+    close() {}
+}
+
+const winObj = {
+    location: { hostname: 'web-agent-five.vercel.app', origin: 'https://web-agent-five.vercel.app', protocol: 'https:', href: 'https://web-agent-five.vercel.app/' },
+    addEventListener(evt, fn) {
+        if (!windowListeners[evt]) windowListeners[evt] = [];
+        windowListeners[evt].push(fn);
+    },
+    postMessage(data) { postedMessages.push(data); },
+    open() {
+        if (!popupShouldAllow) return null;
+        return { closed: false, focus() {}, close() { this.closed = true; }, location: { href: '' }, document: { open() {}, write() {}, close() {} } };
+    },
+};
+
+const sandbox = {
+    console, JSON, URL, encodeURIComponent, setTimeout, clearTimeout, Promise, Math, Date,
+    AbortController: global.AbortController,
+    marked: { parse: (t) => t },
+    EventSource: MockEventSource,
+    localStorage: {
+        getItem: (k) => (k in mockStorage ? mockStorage[k] : null),
+        setItem: (k, v) => { mockStorage[k] = String(v); },
+    },
+    Notification: {
+        get permission() { return notificationPerm; },
+        async requestPermission() {
+            if (notificationShouldGrant) notificationPerm = 'granted';
+            return notificationPerm;
+        },
+    },
+    navigator: {
+        userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/145.0.0.0 Safari/537.36',
+        permissions: { query: async () => ({ state: 'granted' }) },
+    },
+    window: winObj,
+    fetch: async (url) => {
+        if (url.startsWith('/api/browser-status')) {
+            return { ok: true, json: async () => ({ ready: false, supported: true, cloud_browser_available: true, is_serverless: true }) };
+        }
+        return { ok: true, json: async () => ({}) };
+    },
+    document: {
+        getElementById: (id) => elements[id] || null,
+        createElement: (t) => makeEl(t),
+        addEventListener() {},
+    },
+};
+
+vm.runInNewContext(source, sandbox);
+
+(async () => {
+    await sandbox.refreshOpenBrowserStatus();
+
+    // 1. User enters task & clicks Run Task BEFORE granting permissions -> must NOT start, must open modal
+    elements.taskDirectiveInputBox.value = 'Check latest AI news';
+    sandbox.triggerBrowserWorkflow();
+    assert.strictEqual(streams.length, 0);
+    assert.ok(!postedMessages.some((m) => m.type === 'WEB_AGENT_EXT_START'));
+    assert.strictEqual(elements.cloudPermissionsModal.style.display, 'block');
+    assert.strictEqual(elements.cloudPermsFeedbackBox.style.display, 'block');
+    assert.ok(elements.cloudPermsFeedbackBox.textContent.includes('Give all required permissions'));
+
+    // 2. Dismissing modal with Continue does NOT run task; clicking Run Task again still blocks
+    sandbox.closeCloudPermissionsModal(true);
+    assert.strictEqual(elements.cloudPermissionsModal.style.display, 'none');
+    assert.strictEqual(streams.length, 0);
+    sandbox.triggerBrowserWorkflow();
+    assert.strictEqual(streams.length, 0);
+    assert.strictEqual(elements.cloudPermissionsModal.style.display, 'block');
+
+    // 3. Partial grant (Pop-ups allowed, Notifications still denied/default) still keeps modal open and blocks
+    popupShouldAllow = true;
+    await sandbox.requestCloudBrowserPermissions();
+    assert.strictEqual(streams.length, 0);
+    assert.strictEqual(elements.cloudPermissionsModal.style.display, 'block');
+    assert.strictEqual(elements.permPopupBadge.textContent, 'Allowed');
+    assert.strictEqual(elements.permNotifyBadge.textContent, 'Click Allow');
+
+    // 4. Granting remaining permission (Notifications) auto-closes modal & runs the pending task!
+    notificationShouldGrant = true;
+    await sandbox.requestCloudBrowserPermissions();
+    assert.strictEqual(elements.permNotifyBadge.textContent, 'Allowed');
+    assert.strictEqual(elements.cloudPermissionsModal.style.display, 'none');
+    assert.strictEqual(streams.length, 1);
+    assert.ok(streams[0].url.includes('Check%20latest%20AI%20news'));
+
+    // 5. Reset to no cloud browser fallback & no extension -> blocks until extension connects
+    sandbox.isTaskRunning = false;
+    vm.runInNewContext("cloudBrowserAvailable = false;", sandbox);
+    sandbox.triggerBrowserWorkflow();
+    assert.strictEqual(streams.length, 1);
+    assert.ok(!postedMessages.some((m) => m.type === 'WEB_AGENT_EXT_START'));
+    assert.strictEqual(elements.cloudPermissionsModal.style.display, 'block');
+    assert.ok(elements.cloudPermsFeedbackBox.textContent.includes('Extension'));
+
+    // Connecting extension auto-closes modal and runs the pending task via extension!
+    (windowListeners.message || []).forEach((fn) => fn({
+        source: winObj,
+        origin: winObj.location.origin,
+        data: { source: 'web-agent-extension', type: 'WEB_AGENT_EXT_PONG', version: '1.0.0' },
+    }));
+    assert.strictEqual(elements.cloudPermissionsModal.style.display, 'none');
+    assert.ok(postedMessages.some((m) => m.type === 'WEB_AGENT_EXT_START' && m.payload.task === 'Check latest AI news'));
+
+    console.log('PERMISSION_GATE_OK');
+})().catch((err) => { console.error(err); process.exit(1); });
+"""
+        proc = subprocess.run([node_bin, "-e", node_script, script_path], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, f"Permission gate verification failed:\n{proc.stdout}\n{proc.stderr}")
+        self.assertIn("PERMISSION_GATE_OK", proc.stdout)
+
     def test_serverless_cloud_live_view_and_control_signals(self):
         captured = []
 

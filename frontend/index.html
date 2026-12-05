@@ -33,7 +33,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/static/styles/theme.css?v=13">
+    <link rel="stylesheet" href="/static/styles/theme.css?v=14">
     <script defer src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
 </head>
 <body>
@@ -224,8 +224,8 @@
                             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
                         </span>
                         <div>
-                            <span id="cloudPermsModalTitle">First-Time Setup</span>
-                            <span class="api-modal-subtitle">1-Time · Real Next-Tab Mode</span>
+                            <span id="cloudPermsModalTitle">Required Permissions</span>
+                            <span class="api-modal-subtitle">Give all permissions once before running tasks</span>
                         </div>
                     </div>
                     <button type="button" class="api-modal-close" onclick="closeCloudPermissionsModal(true)" title="Close" aria-label="Close permissions popup">
@@ -235,16 +235,21 @@
                 <div class="api-modal-body">
                     <div id="modalExtensionCard" class="perm-item perm-item-extension">
                         <div class="perm-ext-header">
-                            <strong>1. Browser Extension</strong>
+                            <strong>1. Web Agent Extension</strong>
                             <span id="permExtBadge" class="perm-status-pill perm-pending">Download Once</span>
                         </div>
                         <p class="perm-ext-why">
-                            Opens a real tab beside this page using your logins.
+                            Lets Web Agent open and control a real tab beside this page with your logins.
                         </p>
                         <div class="perm-ext-footer">
-                            <span id="modalExtInstallSteps" class="perm-ext-steps">
-                                Download &amp; unzip → open <code id="modalExtPageCode">edge://extensions</code> → turn ON <strong>Developer mode</strong> → <strong>Load unpacked</strong> → select unzipped folder → refresh this tab.
-                            </span>
+                            <div id="modalExtInstallSteps" class="perm-ext-steps">
+                                <ol class="perm-ext-steps-list">
+                                    <li>Click <strong>Download Extension (.zip)</strong> and unzip it.</li>
+                                    <li>Click <strong>Copy Setup URL</strong>, open a new tab, paste <code id="modalExtPageCode">edge://extensions</code>, and press <strong>Enter</strong>.</li>
+                                    <li>Turn <strong>ON Developer mode</strong>, click <strong>Load unpacked</strong>, and select the unzipped folder.</li>
+                                    <li>Return here and <strong>refresh</strong> this page.</li>
+                                </ol>
+                            </div>
                             <div style="display:flex; gap:6px; flex-wrap:wrap;">
                                 <button type="button" id="btnCopyModalExtUrl" class="btn btn-subtle" onclick="copyModalExtensionsUrl()" title="Copy extensions setup URL">Copy Setup URL</button>
                                 <a id="btnModalDownloadExt" class="btn btn-edge-setup" href="/api/extension-bundle.zip" download="web-agent-extension.zip" onclick="onModalExtensionDownloadClicked()" style="text-decoration:none; flex-shrink:0;">Download Extension (.zip)</a>
@@ -252,27 +257,27 @@
                         </div>
                     </div>
                     <p class="modal-lead-copy">
-                        <strong>Allow browser permissions:</strong>
+                        <strong>Allow these browser permissions:</strong>
                     </p>
                     <div class="perm-checklist">
                         <div class="perm-item">
                             <div class="perm-item-copy">
                                 <strong>2. Pop-ups &amp; Redirects</strong>
-                                <span>Live tabs &amp; Google sign-in. Click <strong>Allow Permissions</strong> (if blocked, allow in address bar).</span>
+                                <span>Opens live browser tabs. <strong>How:</strong> Click <strong>Allow Permissions</strong> below. If blocked, click the pop-up icon in the address bar → choose <strong>Always allow</strong> → click <strong>Allow Permissions</strong> again.</span>
                             </div>
                             <span id="permPopupBadge" class="perm-status-pill perm-pending">Pending</span>
                         </div>
                         <div class="perm-item">
                             <div class="perm-item-copy">
                                 <strong>3. Notifications</strong>
-                                <span>CAPTCHA &amp; task alerts. Click <strong>Allow</strong> when prompted.</span>
+                                <span>Alerts you on CAPTCHAs and finished tasks. <strong>How:</strong> Click <strong>Allow Permissions</strong> below → click <strong>Allow</strong> at top-left. If blocked, click the icon left of the URL → set Notifications to <strong>Allow</strong>.</span>
                             </div>
                             <span id="permNotifyBadge" class="perm-status-pill perm-pending">Pending</span>
                         </div>
                         <div class="perm-item">
                             <div class="perm-item-copy">
                                 <strong>4. Clipboard</strong>
-                                <span>1-click Copy. Allow if prompted.</span>
+                                <span>Enables 1-click Copy buttons. <strong>How:</strong> Allowed automatically. If blocked, click the icon left of the URL → set Clipboard to <strong>Allow</strong>.</span>
                             </div>
                             <span id="permClipboardBadge" class="perm-status-pill perm-pending">Pending</span>
                         </div>
@@ -706,6 +711,6 @@
     </div>
 
     <div id="toastContainer" class="toast-container" aria-live="polite"></div>
-    <script src="/static/scripts/orchestrator_ui.js?v=16"></script>
+    <script src="/static/scripts/orchestrator_ui.js?v=17"></script>
 </body>
 </html>

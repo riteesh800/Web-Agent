@@ -2347,6 +2347,18 @@ html.unsupported-browser-boot #unsupportedBrowserModal .api-modal-backdrop {
     flex: 1 1 240px;
 }
 
+.perm-ext-steps-list {
+    margin: 0;
+    padding-left: 1.1rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+}
+
+.perm-ext-steps-list strong {
+    color: var(--text-primary);
+}
+
 .perm-item-copy {
     display: flex;
     flex-direction: column;
