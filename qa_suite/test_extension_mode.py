@@ -43,6 +43,12 @@ class TestExtensionBundleAndManifest(unittest.TestCase):
         for rel in ("background.js", "content_script.js", "tab_inspector.js", "popup.html", "popup.js", "README.md"):
             self.assertTrue((EXTENSION_DIR / rel).is_file(), f"Missing extension/{rel}")
 
+        index_html = (PROJECT_ROOT / "frontend" / "index.html").read_text(encoding="utf-8")
+        self.assertIn('id="btnModalDownloadExt"', index_html)
+        self.assertIn('id="btnCopyModalExtUrl"', index_html)
+        self.assertIn('href="/api/extension-bundle.zip"', index_html)
+        self.assertIn('id="permExtBadge"', index_html)
+
         for size in ("16", "48", "128"):
             icon_rel = manifest["icons"][size]
             icon_path = EXTENSION_DIR / icon_rel
@@ -256,7 +262,7 @@ function makeEl(id) {
     className: '',
     checked: id === 'useOpenBrowserCheckbox',
     disabled: false,
-    style: { display: '' },
+    style: { display: (id === 'cloudPermissionsModal' || id === 'unsupportedBrowserModal' ? 'none' : '') },
     dataset: {},
     children: [],
     scrollHeight: 0,
@@ -283,6 +289,9 @@ function makeEl(id) {
   'logsDisplaySection', 'useAttachedDocToggle', 'activeModelPill',
   'activeModelPillText', 'liveActiveModelBadge', 'engineChainPill',
   'taskHistoryContainer', 'taskHistoryList', 'cloudPermissionsModal',
+  'cloudPermsFeedbackBox', 'modalExtensionCard', 'permExtBadge',
+  'btnModalDownloadExt', 'btnCopyModalExtUrl', 'modalExtInstallSteps', 'modalExtPageCode',
+  'permPopupBadge', 'permNotifyBadge', 'permClipboardBadge',
   'unsupportedBrowserBanner', 'unsupportedBrowserModal', 'toastContainer',
 ].forEach((id) => { elements[id] = makeEl(id); });
 
@@ -331,8 +340,35 @@ function emitFromExt(data) {
   (windowListeners.message || []).forEach((fn) => fn({ source: winObj, origin: winObj.location.origin, data }));
 }
 
+// 2a-pre. Unsupported browser shows "Switch to Edge or Chrome" BEFORE permissions modal
+vm.runInContext("detectedClientBrowser = detectClientBrowserSync('Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:128.0) Gecko/20100101 Firefox/128.0')", uiCtx);
+uiCtx.applyClientBrowserUi();
+uiCtx.openCloudPermissionsModal();
+assert.strictEqual(elements.unsupportedBrowserModal.style.display, 'block');
+assert.strictEqual(elements.cloudPermissionsModal.style.display, 'none');
+elements.unsupportedBrowserModal.style.display = 'none';
+vm.runInContext("detectedClientBrowser = detectClientBrowserSync('Mozilla/5.0 Edg/131.0.0.0'); unsupportedModalDismissed = false;", uiCtx);
+uiCtx.applyClientBrowserUi();
+
+// 2a. First-time remote visitor without extension sees download extension card inside permissions modal
+uiCtx.maybeShowFirstTimeCloudPermissions();
+assert.strictEqual(elements.cloudPermissionsModal.style.display, 'block');
+assert.strictEqual(elements.permExtBadge.textContent, 'Download Once');
+assert.strictEqual(elements.btnModalDownloadExt.style.display, 'inline-flex');
+assert.strictEqual(elements.btnCopyModalExtUrl.style.display, 'inline-flex');
+assert.strictEqual(elements.modalExtPageCode.textContent, 'edge://extensions');
+uiCtx.onModalExtensionDownloadClicked();
+assert.strictEqual(elements.cloudPermsFeedbackBox.style.display, 'block');
+assert(elements.cloudPermsFeedbackBox.textContent.includes('Load unpacked'));
+
 emitFromExt({ source: 'web-agent-extension', type: 'WEB_AGENT_EXT_PONG', version: '1.0.0' });
 assert.strictEqual(vm.runInContext('extensionConnected', uiCtx), true);
+assert.strictEqual(elements.cloudPermissionsModal.style.display, 'none');
+uiCtx.openCloudPermissionsModal();
+assert.strictEqual(elements.permExtBadge.textContent, 'Connected');
+assert.strictEqual(elements.btnModalDownloadExt.style.display, 'none');
+assert.strictEqual(elements.btnCopyModalExtUrl.style.display, 'none');
+uiCtx.closeCloudPermissionsModal(false);
 assert(elements.navBrowserBadge.textContent.includes('Extension'));
 assert.strictEqual(elements.openBrowserStatusBadge.textContent, 'Ready: Real Next-Tab Mode');
 assert.strictEqual(elements.btnDownloadExtension.style.display, 'none');

@@ -2243,7 +2243,7 @@ textarea:focus {
 }
 
 .center-modal-card {
-    max-width: 510px;
+    max-width: 550px;
 }
 
 .unsupported-modal-card {
@@ -2287,6 +2287,49 @@ textarea:focus {
     background: var(--bg-inset);
     border: 1px solid var(--border-subtle);
     border-radius: 9px;
+}
+
+.perm-item-extension {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.5rem;
+    border-color: rgba(56, 189, 248, 0.38);
+    background: rgba(56, 189, 248, 0.07);
+}
+
+.perm-ext-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.6rem;
+}
+
+.perm-ext-header strong {
+    font-size: 0.84rem;
+    color: var(--text-primary);
+}
+
+.perm-ext-why {
+    margin: 0;
+    font-size: 0.76rem;
+    color: var(--text-secondary);
+    line-height: 1.48;
+}
+
+.perm-ext-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.65rem;
+    flex-wrap: wrap;
+    padding-top: 0.15rem;
+}
+
+.perm-ext-steps {
+    font-size: 0.72rem;
+    color: var(--text-secondary);
+    line-height: 1.45;
+    flex: 1 1 240px;
 }
 
 .perm-item-copy {

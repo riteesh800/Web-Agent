@@ -182,12 +182,12 @@ function openUnsupportedBrowserModal(browser) {
     const msg = document.getElementById('unsupportedModalMessage');
     if (!modal || unsupportedModalDismissed) return;
     if (title) {
-        title.textContent = `Switch to Chrome or Edge`;
+        title.textContent = `Switch to Edge or Chrome`;
     }
     if (msg && browser) {
         msg.innerHTML = browser.isMobile
-            ? `Mobile browsers (<strong>${escapeHtml(browser.name)}</strong>) are not supported. Open this link in <strong>Google Chrome</strong>, <strong>Microsoft Edge</strong>, or <strong>Brave</strong> on desktop.`
-            : `<strong>${escapeHtml(browser.name)}</strong> is not supported. Please open this link in <strong>Google Chrome</strong>, <strong>Microsoft Edge</strong>, or <strong>Brave</strong>.`;
+            ? `Mobile browsers (<strong>${escapeHtml(browser.name)}</strong>) do not support automated browsing or extensions. Open this link in <strong>Microsoft Edge</strong>, <strong>Google Chrome</strong>, or <strong>Brave</strong> on desktop.`
+            : `<strong>${escapeHtml(browser.name)}</strong> is not supported. To use automated real-tab browsing, the extension, and full features, please switch to <strong>Microsoft Edge</strong>, <strong>Google Chrome</strong>, or <strong>Brave</strong>.`;
     }
     modal.style.display = 'block';
 }
@@ -226,6 +226,30 @@ function setPermBadgeState(badgeId, state, labelText) {
 }
 
 async function syncCloudPermissionBadges() {
+    const extDownloadBtn = document.getElementById('btnModalDownloadExt');
+    const extCopyUrlBtn = document.getElementById('btnCopyModalExtUrl');
+    const extStepsEl = document.getElementById('modalExtInstallSteps');
+    const extPageCode = document.getElementById('modalExtPageCode');
+    const browser = detectedClientBrowser || detectClientBrowserSync();
+    const extPageUrl = browser && browser.id === 'chrome'
+        ? 'chrome://extensions'
+        : (browser && browser.id === 'brave' ? 'brave://extensions' : 'edge://extensions');
+
+    if (extPageCode) {
+        extPageCode.textContent = extPageUrl;
+    }
+    if (extensionConnected) {
+        setPermBadgeState('permExtBadge', 'allowed', 'Connected');
+        if (extDownloadBtn) extDownloadBtn.style.display = 'none';
+        if (extCopyUrlBtn) extCopyUrlBtn.style.display = 'none';
+        if (extStepsEl) extStepsEl.style.display = 'none';
+    } else {
+        setPermBadgeState('permExtBadge', 'pending', 'Download Once');
+        if (extDownloadBtn) extDownloadBtn.style.display = 'inline-flex';
+        if (extCopyUrlBtn) extCopyUrlBtn.style.display = 'inline-flex';
+        if (extStepsEl) extStepsEl.style.display = 'inline';
+    }
+
     const popupGranted = cloudPermPopupGranted || safeStorageGet('web_agent_popup_granted') === '1';
     if (popupGranted) {
         setPermBadgeState('permPopupBadge', 'allowed', 'Allowed');
@@ -263,7 +287,42 @@ async function syncCloudPermissionBadges() {
     setPermBadgeState('permClipboardBadge', 'allowed', 'Ready');
 }
 
+async function copyModalExtensionsUrl() {
+    const browser = detectedClientBrowser || detectClientBrowserSync();
+    const extPageUrl = browser && browser.id === 'chrome'
+        ? 'chrome://extensions'
+        : (browser && browser.id === 'brave' ? 'brave://extensions' : 'edge://extensions');
+    const copied = await copyTextToClipboard(extPageUrl);
+    const btn = document.getElementById('btnCopyModalExtUrl');
+    if (btn) {
+        btn.textContent = copied ? 'Copied!' : extPageUrl;
+        setTimeout(() => {
+            btn.textContent = 'Copy Setup URL';
+        }, 2500);
+    }
+    showUiToast(copied ? `Copied ${extPageUrl} — paste it in a new tab.` : `Open ${extPageUrl} in a new tab.`, copied ? 'success' : 'warn');
+}
+
+function onModalExtensionDownloadClicked() {
+    const browser = detectedClientBrowser || detectClientBrowserSync();
+    const extPageUrl = browser && browser.id === 'chrome'
+        ? 'chrome://extensions'
+        : (browser && browser.id === 'brave' ? 'brave://extensions' : 'edge://extensions');
+    const feedback = document.getElementById('cloudPermsFeedbackBox');
+    if (feedback) {
+        feedback.className = 'api-feedback-msg api-feedback-success';
+        feedback.textContent = `Downloading web-agent-extension.zip! Unzip it, open ${extPageUrl}, enable Developer mode, click "Load unpacked", select the folder, then refresh this tab.`;
+        feedback.style.display = 'block';
+    }
+    safeStorageSet('web_agent_setup_ext_v1', '1');
+}
+
 function openCloudPermissionsModal() {
+    const browser = detectedClientBrowser || detectClientBrowserSync();
+    if (browser && !browser.isTestSandbox && !browser.supported) {
+        openUnsupportedBrowserModal(browser);
+        return;
+    }
     const modal = document.getElementById('cloudPermissionsModal');
     const feedback = document.getElementById('cloudPermsFeedbackBox');
     if (feedback) {
@@ -276,7 +335,7 @@ function openCloudPermissionsModal() {
 
 function closeCloudPermissionsModal(markAck = false) {
     if (markAck) {
-        safeStorageSet('web_agent_cloud_perms_v1', '1');
+        safeStorageSet('web_agent_setup_ext_v1', '1');
     }
     const modal = document.getElementById('cloudPermissionsModal');
     if (modal) modal.style.display = 'none';
@@ -323,12 +382,16 @@ async function requestCloudBrowserPermissions() {
     if (feedback) {
         if (popupOk) {
             feedback.className = 'api-feedback-msg api-feedback-success';
-            feedback.textContent = 'Browser permissions granted! You can now run tasks in a live new tab.';
+            feedback.textContent = extensionConnected
+                ? 'Browser permissions granted! You can now run tasks in a real next tab.'
+                : 'Permissions allowed! Also download & load the extension above for Real Next-Tab Mode (or click Continue for fallback).';
             feedback.style.display = 'block';
-            safeStorageSet('web_agent_cloud_perms_v1', '1');
-            setTimeout(() => {
-                closeCloudPermissionsModal(true);
-            }, 650);
+            safeStorageSet('web_agent_setup_ext_v1', '1');
+            if (extensionConnected) {
+                setTimeout(() => {
+                    closeCloudPermissionsModal(true);
+                }, 650);
+            }
         } else {
             feedback.className = 'api-feedback-msg api-feedback-error';
             feedback.textContent = 'Pop-up was blocked. Click the pop-up blocked icon in your address bar, choose "Always allow pop-ups from this site", then click Allow Permissions again.';
@@ -341,7 +404,7 @@ function maybeShowFirstTimeCloudPermissions() {
     if (extensionConnected || cloudPermissionsPromptShown || !isRemoteHosted()) return;
     const browser = detectedClientBrowser || detectClientBrowserSync();
     if (!browser || browser.isTestSandbox || !browser.supported) return;
-    if (safeStorageGet('web_agent_cloud_perms_v1') === '1') return;
+    if (safeStorageGet('web_agent_setup_ext_v1') === '1') return;
     cloudPermissionsPromptShown = true;
     openCloudPermissionsModal();
 }
@@ -2419,7 +2482,9 @@ document.addEventListener('DOMContentLoaded', () => {
         if ((isRemoteHosted() || (openBrowserCheckbox && openBrowserCheckbox.checked)) && detectedClientBrowser.supported) {
             refreshOpenBrowserStatus();
         }
-        maybeShowFirstTimeCloudPermissions();
+        setTimeout(() => {
+            maybeShowFirstTimeCloudPermissions();
+        }, 180);
     });
 
     const dropZone = document.getElementById('documentDropZone');
