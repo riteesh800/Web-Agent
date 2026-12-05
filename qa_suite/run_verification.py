@@ -35,6 +35,7 @@ def execute_all_verifications():
         TestGoogleOAuthFlow,
         TestIsolationAnonymousEphemeralDocAndTop10,
         TestFrontendAuthAndIsolationUI,
+        TestUserOwnApiKeysAndIsolation,
     )
 
     suite_collector.addTests(loader_engine.loadTestsFromTestCase(TestSettingsValidation))
@@ -56,6 +57,7 @@ def execute_all_verifications():
     suite_collector.addTests(loader_engine.loadTestsFromTestCase(TestGoogleOAuthFlow))
     suite_collector.addTests(loader_engine.loadTestsFromTestCase(TestIsolationAnonymousEphemeralDocAndTop10))
     suite_collector.addTests(loader_engine.loadTestsFromTestCase(TestFrontendAuthAndIsolationUI))
+    suite_collector.addTests(loader_engine.loadTestsFromTestCase(TestUserOwnApiKeysAndIsolation))
 
     runner_engine = unittest.TextTestRunner(verbosity=2)
     suite_summary = runner_engine.run(suite_collector)

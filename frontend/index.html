@@ -33,7 +33,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/static/styles/theme.css?v=14">
+    <link rel="stylesheet" href="/static/styles/theme.css?v=15">
     <script defer src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
 </head>
 <body>
@@ -125,6 +125,30 @@
                 </div>
 
                 <div class="api-modal-body">
+                    <div class="own-api-toggle-card" id="ownApiToggleCard">
+                        <div class="own-api-toggle-head">
+                            <div class="own-api-toggle-copy">
+                                <span class="own-api-title">Use My Own API</span>
+                                <span id="ownApiStateBadge" class="doc-state-badge state-off">OFF · Default Server</span>
+                            </div>
+                            <label class="doc-switch" title="Turn ON to use only your own Gemini, Groq, and OpenRouter API keys">
+                                <input type="checkbox" id="useOwnApiToggle" onchange="onOwnApiToggleChanged()">
+                                <span class="doc-switch-slider"></span>
+                            </label>
+                        </div>
+                        <p class="own-api-sub">OFF uses default server API. Turn ON after adding Gemini, Groq &amp; OpenRouter keys.</p>
+                        <div class="own-req-row" id="ownApiReqChecklist">
+                            <span id="reqKeyChipGemini" class="own-req-chip">Gemini</span>
+                            <span id="reqKeyChipGroq" class="own-req-chip">Groq</span>
+                            <span id="reqKeyChipOpenrouter" class="own-req-chip">OpenRouter</span>
+                        </div>
+                    </div>
+
+                    <div id="apiAuthLockNotice" class="doc-auth-lock-box" style="display:none;">
+                        <p class="doc-auth-lock-msg">Sign in to save &amp; use your own API keys privately per account.</p>
+                        <button type="button" id="btnApiAuthSignIn" class="btn btn-edge-setup" onclick="openAuthModal('login')">Sign In / Create Account</button>
+                    </div>
+
                     <div class="form-group">
                         <div class="form-label-row">
                             <label for="apiProviderSelect" class="form-label">Provider</label>
@@ -132,11 +156,11 @@
                         </div>
                         <div class="select-wrapper">
                             <select id="apiProviderSelect" onchange="onProviderSelectChanged()">
-                                <option value="openrouter">OpenRouter (Free / Multi-Engine)</option>
-                                <option value="gemini">Google Gemini (Gemini Flash Lite)</option>
-                                <option value="groq">Groq (Free / Ultra-fast)</option>
-                                <option value="openai">OpenAI (GPT-4o)</option>
-                                <option value="anthropic">Anthropic (Claude 3.5)</option>
+                                <option value="gemini">Google Gemini (Required for Own API)</option>
+                                <option value="groq">Groq (Required for Own API)</option>
+                                <option value="openrouter">OpenRouter (Required for Own API)</option>
+                                <option value="openai">OpenAI (Optional)</option>
+                                <option value="anthropic">Anthropic Claude (Optional)</option>
                             </select>
                         </div>
                     </div>
@@ -144,7 +168,7 @@
                     <div class="form-group">
                         <div class="form-label-row">
                             <label for="apiKeyInputField" class="form-label">API Key</label>
-                            <a id="providerPortalLink" href="https://openrouter.ai/keys" target="_blank" rel="noopener noreferrer" class="provider-portal-link">
+                            <a id="providerPortalLink" href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener noreferrer" class="provider-portal-link">
                                 <span>Get Key</span>
                                 <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7"/><path d="M7 7h10v10"/></svg>
                             </a>
@@ -160,16 +184,21 @@
                     <!-- Feedback message: strictly above Test API button and below the API key input box -->
                     <div id="apiFeedbackBox" class="api-feedback-msg" style="display:none;"></div>
 
-                    <!-- Two options below: Test API and Set API -->
+                    <!-- Two options below: Test API and Add API -->
                     <div class="api-actions-row">
                         <button type="button" id="btnTestApi" class="btn btn-test-api" onclick="testCurrentApi()">
                             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 2v6.5L18 14a4 4 0 0 1-3.4 6H9.4A4 4 0 0 1 6 14l3.5-5.5V2"/><path d="M8.5 2h7"/></svg>
                             <span>Test API</span>
                         </button>
                         <button type="button" id="btnSetApi" class="btn btn-set-api" onclick="setCurrentApi()">
-                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
-                            <span>Set API</span>
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                            <span>Add API</span>
                         </button>
+                    </div>
+
+                    <div id="userAddedApiKeysSection" class="user-keys-list-wrap" style="display:none;">
+                        <div class="user-keys-list-title">Your Added APIs</div>
+                        <div id="userAddedApiKeysList" class="user-keys-list"></div>
                     </div>
                 </div>
             </div>
@@ -711,6 +740,6 @@
     </div>
 
     <div id="toastContainer" class="toast-container" aria-live="polite"></div>
-    <script src="/static/scripts/orchestrator_ui.js?v=17"></script>
+    <script src="/static/scripts/orchestrator_ui.js?v=18"></script>
 </body>
 </html>

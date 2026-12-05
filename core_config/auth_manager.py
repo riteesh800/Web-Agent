@@ -260,6 +260,81 @@ def verify_password(password: str, stored_hash: Optional[str]) -> bool:
     return False
 
 
+def _get_key_encryption_secret() -> bytes:
+    """Derive a stable encryption secret independent of volatile AI provider keys."""
+    ConfigRegistry.sync_environment()
+    explicit = (
+        ConfigRegistry.lookup_secret("WEB_AGENT_KEYS_ENCRYPTION_SECRET", "WEB_AGENT_SESSION_SECRET")
+        or ConfigRegistry.lookup_secret("AUTH_SECRET", "SESSION_SECRET")
+    )
+    if explicit:
+        return hashlib.sha256(f"keys-v1|{explicit}".encode("utf-8")).digest()
+
+    supa_secret = ConfigRegistry.lookup_secret("SUPABASE_SERVICE_ROLE_KEY", "SUPABASE_KEY") or ""
+    oauth_secret = ConfigRegistry.lookup_secret("GOOGLE_OAUTH_CLIENT_SECRET") or ""
+    if supa_secret or oauth_secret:
+        return hashlib.sha256(f"keys-v1|{supa_secret}|{oauth_secret}".encode("utf-8")).digest()
+
+    return hashlib.sha256(b"keys-v1|" + _get_signing_secret()).digest()
+
+
+def _keystream_xor(key: bytes, nonce: bytes, data: bytes) -> bytes:
+    out = bytearray()
+    counter = 0
+    while len(out) < len(data):
+        block = hmac.new(key, nonce + counter.to_bytes(4, "big"), hashlib.sha256).digest()
+        out.extend(block)
+        counter += 1
+    return bytes(b ^ k for b, k in zip(data, out[: len(data)]))
+
+
+def encrypt_user_api_key(plain_key: str) -> str:
+    """Encrypt a user's personal API key with authenticated CTR-HMAC (enc:v1:...)."""
+    raw = (plain_key or "").strip().encode("utf-8")
+    if not raw:
+        raise ValueError("API key cannot be empty.")
+    master = _get_key_encryption_secret()
+    enc_key = hashlib.sha256(b"enc|" + master).digest()
+    mac_key = hashlib.sha256(b"mac|" + master).digest()
+    nonce = os.urandom(16)
+    ct = _keystream_xor(enc_key, nonce, raw)
+    tag = hmac.new(mac_key, nonce + ct, hashlib.sha256).digest()
+    return f"enc:v1:{_b64url_encode(nonce)}:{_b64url_encode(ct)}:{_b64url_encode(tag)}"
+
+
+def decrypt_user_api_key(stored_value: str) -> str:
+    """Decrypt an enc:v1:... user API key (or return legacy plaintext if unprefixed)."""
+    raw = (stored_value or "").strip()
+    if not raw:
+        return ""
+    if not raw.startswith("enc:v1:"):
+        return raw
+    parts = raw.split(":")
+    if len(parts) != 5:
+        raise ValueError("Malformed encrypted API key payload.")
+    nonce = _b64url_decode(parts[2])
+    ct = _b64url_decode(parts[3])
+    actual_tag = _b64url_decode(parts[4])
+    master = _get_key_encryption_secret()
+    enc_key = hashlib.sha256(b"enc|" + master).digest()
+    mac_key = hashlib.sha256(b"mac|" + master).digest()
+    expected_tag = hmac.new(mac_key, nonce + ct, hashlib.sha256).digest()
+    if not hmac.compare_digest(expected_tag, actual_tag):
+        raise ValueError("Encrypted API key integrity check failed.")
+    return _keystream_xor(enc_key, nonce, ct).decode("utf-8")
+
+
+def hash_user_api_key(user_id: str, provider: str, plain_key: str) -> str:
+    return hashlib.sha256(f"{user_id}|{provider}|{plain_key}".encode("utf-8")).hexdigest()
+
+
+def mask_api_key(plain_key: str) -> str:
+    cleaned = (plain_key or "").strip()
+    if len(cleaned) <= 8:
+        return "••••" + cleaned[-2:] if len(cleaned) >= 4 else "••••••"
+    return f"{cleaned[:4]}••••{cleaned[-4:]}"
+
+
 def _utc_now_iso() -> str:
     return dt.datetime.now(dt.timezone.utc).isoformat()
 

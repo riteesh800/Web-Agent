@@ -500,5 +500,444 @@ vm.runInContext(src, ctx);
         self.assertIn("UI_AUTH_ISOLATION_OK", proc.stdout)
 
 
+class TestUserOwnApiKeysAndIsolation(_AuthTestBase):
+    def test_encryption_isolation_toggle_rules_and_auto_disable(self):
+        from core_config.auth_manager import decrypt_user_api_key, encrypt_user_api_key
+        from core_config.history_db import UserApiKeyDatabase
+
+        enc = encrypt_user_api_key("AIzaSySecretDemoKey9876")
+        self.assertTrue(enc.startswith("enc:v1:"))
+        self.assertNotIn("AIzaSySecretDemoKey9876", enc)
+        self.assertEqual(decrypt_user_api_key(enc), "AIzaSySecretDemoKey9876")
+
+        app = build_server_app()
+        anon = TestClient(app)
+        user_a = TestClient(app)
+        user_b = TestClient(app)
+
+        # Unauthenticated guards
+        g_anon = anon.get("/api/user-keys")
+        self.assertEqual(g_anon.status_code, 200)
+        self.assertTrue(g_anon.json()["auth_required"])
+        self.assertEqual(g_anon.json()["keys"], [])
+        self.assertEqual(anon.post("/api/user-keys", json={"provider": "gemini", "key": "AIzaSyAnon12345"}).status_code, 401)
+        self.assertEqual(anon.post("/api/user-keys/toggle", json={"enabled": True}).status_code, 401)
+        self.assertEqual(anon.delete("/api/user-keys/1").status_code, 401)
+        self.assertEqual(anon.post("/api/user-keys/test", json={"id": 1}).status_code, 401)
+
+        # Sign up User A and User B
+        self.assertEqual(user_a.post("/api/auth/signup", json={"name": "User A", "email": "keyusera1@gmail.com", "password": "Password1"}).status_code, 201)
+        self.assertEqual(user_b.post("/api/auth/signup", json={"name": "User B", "email": "keyuserb2@gmail.com", "password": "Password1"}).status_code, 201)
+
+        # Prefix mismatch rejection
+        bad_prefix = user_a.post("/api/user-keys", json={"provider": "gemini", "key": "gsk_wrong_provider_123"})
+        self.assertEqual(bad_prefix.status_code, 400)
+        self.assertIn("Groq", bad_prefix.json()["error"])
+
+        # Add Gemini only -> cannot turn ON Use My Own API yet
+        r1 = user_a.post("/api/user-keys", json={"provider": "gemini", "key": "AIzaSyUserA_KeyOne1111"})
+        self.assertEqual(r1.status_code, 200)
+        self.assertFalse(r1.json()["has_all_required"])
+        t_fail = user_a.post("/api/user-keys/toggle", json={"enabled": True})
+        self.assertEqual(t_fail.status_code, 400)
+        self.assertIn("Groq", t_fail.json()["error"])
+        self.assertIn("OpenRouter", t_fail.json()["error"])
+
+        # Add second Gemini key + Groq + OpenRouter -> multiple keys allowed & toggle can turn ON
+        self.assertEqual(user_a.post("/api/user-keys", json={"provider": "gemini", "key": "AIzaSyUserA_KeyTwo2222"}).status_code, 200)
+        self.assertEqual(user_a.post("/api/user-keys", json={"provider": "groq", "key": "gsk_UserA_GroqKey_12345"}).status_code, 200)
+        r_or = user_a.post("/api/user-keys", json={"provider": "openrouter", "key": "sk-or-v1-UserA_OpenRouter_12345"})
+        self.assertEqual(r_or.status_code, 200)
+        or_body = r_or.json()
+        self.assertTrue(or_body["has_all_required"])
+        self.assertEqual(or_body["provider_counts"]["gemini"], 2)
+        self.assertEqual(len(or_body["keys"]), 4)
+        # Raw secrets must never leak back in GET/POST responses
+        serialized = json.dumps(or_body)
+        self.assertNotIn("AIzaSyUserA_KeyOne1111", serialized)
+        self.assertNotIn("gsk_UserA_GroqKey_12345", serialized)
+
+        # User B sees ZERO of User A's keys and cannot delete or test User A's key
+        b_state = user_b.get("/api/user-keys").json()
+        self.assertEqual(b_state["keys"], [])
+        self.assertFalse(b_state["use_own_api"])
+        a_groq_id = next(k["id"] for k in or_body["keys"] if k["provider"] == "groq")
+        self.assertEqual(user_b.delete(f"/api/user-keys/{a_groq_id}").status_code, 404)
+        self.assertEqual(user_b.post("/api/user-keys/test", json={"id": a_groq_id}).status_code, 404)
+        self.assertEqual(user_b.post("/api/user-keys/toggle", json={"enabled": True}).status_code, 400)
+
+        # User A turns ON Use My Own API
+        t_on = user_a.post("/api/user-keys/toggle", json={"enabled": True})
+        self.assertEqual(t_on.status_code, 200)
+        self.assertTrue(t_on.json()["use_own_api"])
+
+        # Removing User A's only Groq key automatically turns OFF Use My Own API
+        del_groq = user_a.delete(f"/api/user-keys/{a_groq_id}")
+        self.assertEqual(del_groq.status_code, 200)
+        self.assertTrue(del_groq.json()["auto_disabled_toggle"])
+        self.assertFalse(del_groq.json()["use_own_api"])
+        self.assertFalse(del_groq.json()["has_all_required"])
+
+        # Verify SQLite row stores encrypted key, not plaintext
+        with contextlib.closing(TaskHistoryDatabase._get_connection()) as conn:
+            raw_db_vals = [r[0] for r in conn.execute("SELECT encrypted_key FROM user_api_keys").fetchall()]
+            self.assertTrue(all(v.startswith("enc:v1:") for v in raw_db_vals))
+            self.assertEqual(UserApiKeyDatabase.get_user_state("nonexistent")["keys"], [])
+
+    def test_strict_execution_isolation_never_uses_default_vercel_keys_when_own_api_on(self):
+        from agent_core.provider_failover import construct_agent_llm, execute_dialogue_query
+        from core_config.history_db import UserApiKeyDatabase
+
+        with patch.dict(
+            os.environ,
+            {
+                "VERCEL": "1",
+                "GOOGLE_API_KEY": "AIzaSyDEFAULT_VERCEL_SECRET",
+                "GEMINI_API_KEY": "AIzaSyDEFAULT_VERCEL_SECRET",
+                "GROQ_API_KEY": "gsk_DEFAULT_VERCEL_SECRET",
+                "OPENROUTER_API_KEY": "sk-or-v1-DEFAULT_VERCEL_SECRET",
+            },
+            clear=False,
+        ):
+            app = build_server_app()
+            user_a = TestClient(app)
+            self.assertEqual(user_a.post("/api/auth/signup", json={"name": "Exec A", "email": "execusera1@gmail.com", "password": "Password1"}).status_code, 201)
+            self.assertEqual(user_a.post("/api/user-keys", json={"provider": "gemini", "key": "AIzaSyOwnUserKey_A1111"}).status_code, 200)
+            self.assertEqual(user_a.post("/api/user-keys", json={"provider": "groq", "key": "gsk_OwnUserGroq_A22222"}).status_code, 200)
+            self.assertEqual(user_a.post("/api/user-keys", json={"provider": "openrouter", "key": "sk-or-v1-OwnUserOR_A33333"}).status_code, 200)
+
+            # 1. With toggle OFF (even though keys exist), /api/chat and /api/extension/step use default server keys, NOT user keys
+            captured_chat_kwargs = []
+
+            async def _fake_dialogue(*args, **kwargs):
+                captured_chat_kwargs.append(kwargs)
+                return "Server default reply"
+
+            with patch("backend.gateway.execute_dialogue_query", side_effect=_fake_dialogue):
+                c_off = user_a.post("/api/chat", json={"message": "Hello default", "use_own_api": False})
+            self.assertEqual(c_off.status_code, 200)
+            self.assertFalse(captured_chat_kwargs[-1].get("strict_explicit_only", False))
+
+            # Stale/forced client use_own_api=True while DB toggle is OFF must fail rather than using default Vercel keys
+            c_mismatch = user_a.post("/api/chat", json={"message": "Mismatch", "use_own_api": True})
+            self.assertEqual(c_mismatch.status_code, 400)
+            ext_mismatch = user_a.post(
+                "/api/extension/step",
+                json={"task": "Test", "step": 1, "observation": {"url": "https://example.com"}, "use_own_api": True},
+            )
+            self.assertEqual(ext_mismatch.status_code, 400)
+            self.assertTrue(ext_mismatch.json()["own_api_error"])
+
+            # 2. Turn ON Use My Own API -> /api/chat and /api/extension/step strictly pass ONLY User A's keys
+            self.assertEqual(user_a.post("/api/user-keys/toggle", json={"enabled": True}).status_code, 200)
+
+            with patch("backend.gateway.execute_dialogue_query", side_effect=_fake_dialogue):
+                c_on = user_a.post("/api/chat", json={"message": "Hello own", "use_own_api": True})
+            self.assertEqual(c_on.status_code, 200)
+            self.assertTrue(captured_chat_kwargs[-1].get("strict_explicit_only"))
+            self.assertEqual(captured_chat_kwargs[-1]["explicit_keys"]["gemini"], ["AIzaSyOwnUserKey_A1111"])
+            self.assertEqual(captured_chat_kwargs[-1]["explicit_keys"]["groq"], ["gsk_OwnUserGroq_A22222"])
+            self.assertEqual(captured_chat_kwargs[-1]["explicit_keys"]["openrouter"], ["sk-or-v1-OwnUserOR_A33333"])
+
+            captured_ext_llm = []
+            dummy_model = MagicMock(spec=Model)
+            dummy_model.model_name = "gemini-3-flash-preview"
+            dummy_model.system = "google"
+            fake_bridge = ResilientModelBridge(
+                providers=[ProviderSlot(provider_id="gemini", model=dummy_model, model_name="gemini-3-flash-preview")],
+            )
+
+            async def _fake_req(seq, tuning, params):
+                return ModelResponse(parts=[TextPart(content='{"thought": "ok", "actions": [{"type": "finish", "succeeded": true, "result": "Own Done"}]}')])
+
+            fake_bridge.request = _fake_req
+
+            def _capture_construct(*args, **kwargs):
+                captured_ext_llm.append(kwargs)
+                return fake_bridge
+
+            with patch("agent_core.extension_planner.construct_agent_llm", side_effect=_capture_construct):
+                ext_on = user_a.post(
+                    "/api/extension/step",
+                    json={"task": "Run task", "step": 1, "observation": {"url": "https://example.com"}, "use_own_api": True},
+                )
+            self.assertEqual(ext_on.status_code, 200, ext_on.text)
+            self.assertTrue(captured_ext_llm[-1]["strict_explicit_only"])
+            self.assertEqual(captured_ext_llm[-1]["explicit_keys"]["gemini"], ["AIzaSyOwnUserKey_A1111"])
+
+            # 3. Real construct_agent_llm with strict_explicit_only=True & empty keys MUST return None (never fall back to os.environ!)
+            self.assertIsNone(construct_agent_llm(persist_history=False, explicit_keys={}, strict_explicit_only=True))
+
+            # Real construct_agent_llm with multiple user keys creates slots using ONLY those keys
+            built = construct_agent_llm(
+                persist_history=False,
+                explicit_keys={
+                    "gemini": ["AIzaSyOwnUserKey_A1111", "AIzaSyOwnUserKey_A1112"],
+                    "groq": ["gsk_OwnUserGroq_A22222"],
+                    "openrouter": ["sk-or-v1-OwnUserOR_A33333"],
+                },
+                strict_explicit_only=True,
+            )
+            self.assertIsInstance(built, ResilientModelBridge)
+            self.assertEqual([s.provider_id for s in built.providers], ["gemini", "gemini", "groq", "openrouter"])
+
+            # Real execute_dialogue_query with strict_explicit_only=True & empty keys raises without touching os.environ
+            with self.assertRaises(ValueError):
+                asyncio.run(execute_dialogue_query("hi", [], explicit_keys={}, strict_explicit_only=True))
+
+            # Verify UserApiKeyDatabase default resolution for anonymous user with use_own_api=True raises PermissionError
+            with self.assertRaises(PermissionError):
+                UserApiKeyDatabase.resolve_execution_key_context(user_id=None, client_use_own_api=True)
+
+    def test_supabase_user_api_keys_queries_and_schema_grants(self):
+        from core_config.history_db import UserApiKeyDatabase
+        from core_config.supabase_store import SupabaseStore
+
+        schema_sql = (Path(suite_directory) / "deployment" / "supabase_schema.sql").read_text(encoding="utf-8")
+        self.assertIn("CREATE TABLE IF NOT EXISTS public.user_api_keys", schema_sql)
+        self.assertIn("CREATE TABLE IF NOT EXISTS public.user_api_settings", schema_sql)
+        self.assertIn("GRANT ALL PRIVILEGES ON TABLE public.user_api_keys TO anon, authenticated, service_role;", schema_sql)
+        self.assertIn("GRANT ALL PRIVILEGES ON TABLE public.user_api_settings TO anon, authenticated, service_role;", schema_sql)
+
+        calls = []
+
+        class FakeResp:
+            def __init__(self, payload):
+                self._payload = payload
+                self.status_code = 200
+                self.content = json.dumps(payload).encode("utf-8") if payload is not None else b""
+
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return self._payload
+
+        class FakeClient:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def request(self, method, url, params=None, json=None, headers=None):
+                calls.append((method, url, params, json))
+                if method == "GET" and url.endswith("/user_api_keys"):
+                    return FakeResp([])
+                if method == "GET" and url.endswith("/user_api_settings"):
+                    return FakeResp([])
+                if method == "POST" and url.endswith("/user_api_keys"):
+                    return FakeResp([{"id": 99, **json}])
+                return FakeResp([])
+
+        orig_db = TaskHistoryDatabase.DB_PATH
+        TaskHistoryDatabase.DB_PATH = TaskHistoryDatabase._DEFAULT_DB_PATH
+        SupabaseStore._auth_blocked_until = 0.0
+        try:
+            with (
+                patch.dict(os.environ, {"SUPABASE_URL": "https://demo.supabase.co", "SUPABASE_SERVICE_ROLE_KEY": "sb_secret_test"}),
+                patch("core_config.supabase_store.httpx.Client", FakeClient),
+            ):
+                UserApiKeyDatabase.add_key(user_id="usr_supa_1", provider="gemini", raw_key="AIzaSySupaTest123456")
+                self.assertTrue(any(c[1].endswith("/user_api_keys") and c[2] and c[2].get("user_id") == "eq.usr_supa_1" for c in calls))
+                self.assertTrue(any(c[0] == "POST" and c[1].endswith("/user_api_keys") and c[3]["user_id"] == "usr_supa_1" and c[3]["encrypted_key"].startswith("enc:v1:") for c in calls))
+        finally:
+            TaskHistoryDatabase.DB_PATH = orig_db
+
+    def test_frontend_own_api_toggle_add_api_and_strict_dispatch(self):
+        node_bin = shutil.which("node")
+        if not node_bin:
+            self.skipTest("Node.js not available")
+
+        html = (Path(suite_directory) / "frontend" / "index.html").read_text(encoding="utf-8")
+        for req_id in ("useOwnApiToggle", "ownApiStateBadge", "reqKeyChipGemini", "reqKeyChipGroq", "reqKeyChipOpenrouter", "userAddedApiKeysList", "btnSetApi"):
+            self.assertIn(f'id="{req_id}"', html)
+
+        node_script = r"""
+const assert = require('assert');
+const fs = require('fs');
+const vm = require('vm');
+const path = require('path');
+
+const src = fs.readFileSync(path.join(process.cwd(), 'frontend/scripts/orchestrator_ui.js'), 'utf8');
+const elements = {};
+function makeEl(id) {
+  return {
+    id,
+    value: id === 'apiProviderSelect' ? 'gemini' : '',
+    type: id === 'apiKeyInputField' ? 'password' : 'text',
+    textContent: '',
+    _innerHTML: '',
+    get innerHTML() { return this._innerHTML; },
+    set innerHTML(v) { this._innerHTML = String(v || ''); if (!this._innerHTML) this.children = []; },
+    className: '',
+    title: '',
+    href: '',
+    checked: id === 'useOpenBrowserCheckbox',
+    disabled: false,
+    style: { display: (id.includes('Modal') ? 'none' : '') },
+    dataset: {},
+    children: [],
+    scrollHeight: 0,
+    scrollTop: 0,
+    focus() {},
+    scrollIntoView() {},
+    addEventListener() {},
+    appendChild(c) { this.children.push(c); },
+    classList: { add() {}, remove() {}, toggle() {} },
+  };
+}
+[
+  'apiConfigModal', 'apiProviderSelect', 'apiKeyInputField', 'providerEnvStatusTag',
+  'providerPortalLink', 'apiFeedbackBox', 'btnTestApi', 'btnSetApi',
+  'useOwnApiToggle', 'ownApiStateBadge', 'apiAuthLockNotice',
+  'reqKeyChipGemini', 'reqKeyChipGroq', 'reqKeyChipOpenrouter',
+  'userAddedApiKeysSection', 'userAddedApiKeysList',
+  'activeModelPill', 'activeModelPillText', 'engineChainPill', 'liveActiveModelBadge',
+  'authHeaderArea', 'btnOpenAuthModal', 'authUserPill', 'authUserAvatar', 'authUserInitial', 'authUserNameLabel',
+  'authModal', 'authTabLogin', 'authTabSignup', 'authLoginPanel', 'authSignupPanel',
+  'authModalHeading', 'authFeedbackBox', 'authLoginEmail', 'authLoginPassword',
+  'btnSubmitLogin', 'authSignupName', 'authSignupEmail', 'authSignupPassword', 'btnSubmitSignup',
+  'documentAuthLockBox', 'documentDropZone', 'useAttachedDocToggle', 'docToggleStateBadge',
+  'attachedDocInfoBox', 'attachedDocFileName', 'attachedDocMeta', 'attachedDocPreview',
+  'documentModeStatusHint', 'documentUploadFeedback', 'documentFileInput',
+  'cloudPermissionsModal', 'unsupportedBrowserModal', 'unsupportedBrowserBanner',
+  'taskDirectiveInputBox', 'startExecutionButton', 'stopExecutionButton',
+  'liveTerminalCard', 'summaryDisplayCard', 'summaryContentContainer', 'summaryStatusHeading',
+  'humanVerificationCard', 'missingInfoWarningCard', 'logsDisplaySection',
+  'useOpenBrowserCheckbox', 'backgroundModeCheckbox', 'openBrowserSetupNotice',
+  'navBrowserBadge', 'browserIdentityPill', 'browserIdentityDot', 'browserIdentityText',
+  'taskHistoryContainer', 'taskHistoryList', 'chatThreadDisplay', 'chatQueryInputBox',
+  'thinkingIndicatorBox', 'dispatchQueryButton', 'toastContainer',
+].forEach((id) => { elements[id] = makeEl(id); });
+
+const postedExtMsgs = [];
+const chatCalls = [];
+let dbState = {
+  authenticated: true,
+  use_own_api: false,
+  has_all_required: false,
+  missing_required: ['gemini', 'groq', 'openrouter'],
+  provider_counts: { gemini: 0, groq: 0, openrouter: 0, openai: 0, anthropic: 0 },
+  keys: [],
+};
+let nextKeyId = 1;
+
+const win = {
+  location: { hostname: 'web-agent-five.vercel.app', origin: 'https://web-agent-five.vercel.app', protocol: 'https:', href: 'https://web-agent-five.vercel.app/' },
+  addEventListener() {},
+  postMessage(d) { postedExtMsgs.push(d); },
+};
+
+const ctx = {
+  window: win,
+  document: {
+    getElementById: (id) => elements[id] || null,
+    createElement: (t) => makeEl(t),
+    addEventListener() {},
+  },
+  navigator: { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/145.0.0.0' },
+  fetch: async (url, opts = {}) => {
+    if (url === '/api/keys') {
+      return { ok: true, status: 200, json: async () => ({ openrouter: '', gemini: '', groq: '', configured: { gemini: true, groq: true, openrouter: true }, serverless: true }) };
+    }
+    if (url === '/api/auth/me') {
+      return { ok: true, status: 200, json: async () => ({ authenticated: true, user: { id: 'usr_a', name: 'Alice', email: 'alice123@gmail.com' } }) };
+    }
+    if (url === '/api/user-keys' && (!opts.method || opts.method === 'GET')) {
+      return { ok: true, status: 200, json: async () => ({ ...dbState }) };
+    }
+    if (url === '/api/user-keys' && opts.method === 'POST') {
+      const body = JSON.parse(opts.body);
+      dbState.keys.push({ id: nextKeyId++, provider: body.provider, provider_label: body.provider.toUpperCase(), masked: body.key.slice(0, 4) + '••••' });
+      dbState.provider_counts[body.provider] = (dbState.provider_counts[body.provider] || 0) + 1;
+      dbState.missing_required = ['gemini', 'groq', 'openrouter'].filter((p) => dbState.provider_counts[p] < 1);
+      dbState.has_all_required = dbState.missing_required.length === 0;
+      return { ok: true, status: 200, json: async () => ({ success: true, message: 'Added', ...dbState }) };
+    }
+    if (url === '/api/user-keys/toggle') {
+      const body = JSON.parse(opts.body);
+      if (body.enabled && !dbState.has_all_required) {
+        return { ok: false, status: 400, json: async () => ({ success: false, error: 'Missing required keys' }) };
+      }
+      dbState.use_own_api = Boolean(body.enabled);
+      return { ok: true, status: 200, json: async () => ({ success: true, ...dbState }) };
+    }
+    if (url === '/api/chat') {
+      chatCalls.push(JSON.parse(opts.body));
+      return { ok: true, status: 200, json: async () => ({ reply: 'OK' }) };
+    }
+    return { ok: true, status: 200, json: async () => ({}) };
+  },
+  setTimeout, clearTimeout, console, Math, Date, Object, Array, JSON, Boolean, Number, String, encodeURIComponent,
+};
+vm.createContext(ctx);
+vm.runInContext(src, ctx);
+
+(async () => {
+  await ctx.fetchEnvKeys();
+  await ctx.fetchAuthSession();
+  await ctx.fetchUserApiKeys();
+  assert.strictEqual(elements.activeModelPillText.textContent, 'Ready: Gemini');
+
+  // Trying to turn ON before all 3 added stays OFF
+  elements.useOwnApiToggle.checked = true;
+  await ctx.onOwnApiToggleChanged();
+  assert.strictEqual(elements.useOwnApiToggle.checked, false);
+  assert.ok(elements.apiFeedbackBox.textContent.includes('Add all 3 required keys'));
+
+  // Add Gemini -> auto-advances dropdown to Groq; Add Groq -> auto-advances to OpenRouter; Add OpenRouter -> ready!
+  elements.apiProviderSelect.value = 'gemini';
+  elements.apiKeyInputField.value = 'AIzaSyUserGemini123';
+  await ctx.setCurrentApi();
+  assert.strictEqual(elements.apiProviderSelect.value, 'groq');
+
+  elements.apiKeyInputField.value = 'gsk_UserGroq123';
+  await ctx.setCurrentApi();
+  assert.strictEqual(elements.apiProviderSelect.value, 'openrouter');
+
+  elements.apiKeyInputField.value = 'sk-or-v1-UserOR123';
+  await ctx.setCurrentApi();
+  assert.strictEqual(elements.reqKeyChipOpenrouter.className.includes('is-ready'), true);
+  assert.strictEqual(elements.userAddedApiKeysList.children.length, 3);
+
+  // Turn ON Use My Own API -> top bar reflects user's own APIs only
+  elements.useOwnApiToggle.checked = true;
+  await ctx.onOwnApiToggleChanged();
+  assert.strictEqual(elements.useOwnApiToggle.checked, true);
+  assert.strictEqual(elements.ownApiStateBadge.textContent, 'ON · Your APIs Only');
+  assert.strictEqual(elements.activeModelPillText.textContent, 'Own API: Gemini');
+
+  // Chat and Extension requests carry use_own_api: true & never forward default override keys
+  elements.chatQueryInputBox.value = 'Hello';
+  await ctx.sendUserQuery();
+  assert.strictEqual(chatCalls.length, 1);
+  assert.strictEqual(chatCalls[0].use_own_api, true);
+
+  vm.runInContext("extensionConnected = true; cloudPermPopupGranted = true;", ctx);
+  elements.taskDirectiveInputBox.value = 'Open example.com';
+  ctx.triggerBrowserWorkflow();
+  const extStart = postedExtMsgs.find((m) => m.type === 'WEB_AGENT_EXT_START');
+  assert(extStart);
+  assert.strictEqual(extStart.payload.useOwnApi, true);
+  assert.strictEqual(JSON.stringify(extStart.payload.apiKeys), '{}');
+
+  // Signing out when idle resets Use My Own API state & switches back to default server badge
+  vm.runInContext("isTaskRunning = false;", ctx);
+  await ctx.signOutAccount();
+  assert.strictEqual(elements.useOwnApiToggle.checked, false);
+  assert.strictEqual(elements.activeModelPillText.textContent, 'Ready: Gemini');
+
+  console.log('UI_OWN_API_OK');
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+        proc = subprocess.run([node_bin, "-e", node_script], cwd=suite_directory, capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}")
+        self.assertIn("UI_OWN_API_OK", proc.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

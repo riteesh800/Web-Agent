@@ -730,6 +730,7 @@ async function requestNextPlanStep(run, observation) {
     switch_count: run.switchCount || 0,
     cooldown_providers: run.cooldownProviders || {},
     api_keys: run.apiKeys || {},
+    use_own_api: Boolean(run.useOwnApi),
     tabs: Array.from(run.managedTabIds).map((id) => ({ tab_id: id, active: id === run.activeTabId })),
   };
 
@@ -1105,6 +1106,7 @@ chrome.runtime.onConnect.addListener((port) => {
         chatHistory: Array.isArray(payload.history) ? payload.history : [],
         documentState: payload.document && typeof payload.document === 'object' ? payload.document : { enabled: false },
         apiKeys: payload.apiKeys && typeof payload.apiKeys === 'object' ? payload.apiKeys : {},
+        useOwnApi: Boolean(payload.useOwnApi),
         controllerTabId: senderTab.id,
         controllerWindowId: senderTab.windowId,
         activeTabId: null,

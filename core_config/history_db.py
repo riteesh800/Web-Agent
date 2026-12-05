@@ -105,6 +105,28 @@ class TaskHistoryDatabase:
                         )
                     """)
 
+                    conn.execute("""
+                        CREATE TABLE IF NOT EXISTS user_api_keys (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT,
+                            user_id TEXT NOT NULL,
+                            provider TEXT NOT NULL,
+                            key_hash TEXT NOT NULL,
+                            encrypted_key TEXT NOT NULL,
+                            masked_key TEXT NOT NULL,
+                            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                            UNIQUE (user_id, provider, key_hash)
+                        )
+                    """)
+                    conn.execute("CREATE INDEX IF NOT EXISTS idx_user_api_keys_user ON user_api_keys (user_id, provider, id)")
+
+                    conn.execute("""
+                        CREATE TABLE IF NOT EXISTS user_api_settings (
+                            user_id TEXT PRIMARY KEY,
+                            use_own_api BOOLEAN NOT NULL DEFAULT 0,
+                            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                        )
+                    """)
+
     @classmethod
     def save_handoff_snapshot(
         cls,
@@ -510,3 +532,382 @@ class UserDatabase:
                     conn.execute(f"UPDATE users SET {assignments} WHERE id = ?", values)
                 row = conn.execute("SELECT * FROM users WHERE id = ?", (clean_id,)).fetchone()
                 return cls._row_to_dict(row)
+
+
+class UserApiKeyDatabase:
+    """Strictly user-isolated storage for personal API keys and 'Use My Own API' toggle."""
+
+    REQUIRED_OWN_PROVIDERS = ("gemini", "groq", "openrouter")
+    SUPPORTED_PROVIDERS = ("gemini", "groq", "openrouter", "openai", "anthropic")
+    PROVIDER_LABELS = {
+        "gemini": "Google Gemini",
+        "groq": "Groq",
+        "openrouter": "OpenRouter",
+        "openai": "OpenAI",
+        "anthropic": "Anthropic Claude",
+    }
+    MAX_KEYS_PER_PROVIDER = 5
+    MAX_KEYS_PER_USER = 25
+
+    @classmethod
+    def normalize_provider(cls, raw_provider: str) -> str:
+        cleaned = (raw_provider or "").strip().lower()
+        if cleaned == "google":
+            cleaned = "gemini"
+        if cleaned == "claude":
+            cleaned = "anthropic"
+        if cleaned not in cls.SUPPORTED_PROVIDERS:
+            raise ValueError(f"Unsupported provider '{raw_provider}'. Choose Gemini, Groq, OpenRouter, OpenAI, or Anthropic.")
+        return cleaned
+
+    @classmethod
+    def validate_provider_and_key(cls, provider: str, raw_key: str) -> tuple[str, str]:
+        prov = cls.normalize_provider(provider)
+        key = (raw_key or "").strip()
+        if not key:
+            raise ValueError("API key cannot be blank.")
+        if any(ch.isspace() or ord(ch) < 32 for ch in key):
+            raise ValueError("API key cannot contain spaces or line breaks.")
+        if len(key) < 8 or len(key) > 512:
+            raise ValueError("Please enter a valid API key (8 to 512 characters).")
+
+        # Catch common paste-under-wrong-provider mistakes early.
+        if key.startswith("bu_"):
+            raise ValueError("That is a Browser-Use Cloud key, not an AI model provider key.")
+        if key.startswith("sk-or-v1-") and prov != "openrouter":
+            raise ValueError("That looks like an OpenRouter key (sk-or-v1-...). Select OpenRouter as the provider.")
+        if key.startswith("sk-ant-") and prov != "anthropic":
+            raise ValueError("That looks like an Anthropic key (sk-ant-...). Select Anthropic as the provider.")
+        if key.startswith("gsk_") and prov != "groq":
+            raise ValueError("That looks like a Groq key (gsk_...). Select Groq as the provider.")
+        if (key.startswith("AIzaSy") or key.startswith("AQ.")) and prov != "gemini":
+            raise ValueError("That looks like a Google Gemini key. Select Google Gemini as the provider.")
+        if key.startswith("sk-") and not key.startswith("sk-or-v1-") and not key.startswith("sk-ant-") and prov != "openai":
+            raise ValueError("That looks like an OpenAI key (sk-...). Select OpenAI as the provider.")
+        return prov, key
+
+    @classmethod
+    def _list_raw_rows(cls, user_id: str) -> List[Dict[str, Any]]:
+        clean_uid = (user_id or "").strip()
+        if not clean_uid:
+            return []
+        if TaskHistoryDatabase._use_supabase():
+            try:
+                return SupabaseStore.list_user_api_keys(user_id=clean_uid)
+            except Exception as exc:
+                _history_logger.warning(f"Supabase list_user_api_keys fallback to SQLite: {exc}")
+        with TaskHistoryDatabase._db_lock:
+            TaskHistoryDatabase.initialize()
+            with contextlib.closing(TaskHistoryDatabase._get_connection()) as conn:
+                rows = conn.execute(
+                    "SELECT id, user_id, provider, key_hash, encrypted_key, masked_key, created_at "
+                    "FROM user_api_keys WHERE user_id = ? ORDER BY id ASC",
+                    (clean_uid,),
+                ).fetchall()
+                return [dict(r) for r in rows]
+
+    @classmethod
+    def _get_toggle_flag(cls, user_id: str) -> bool:
+        clean_uid = (user_id or "").strip()
+        if not clean_uid:
+            return False
+        if TaskHistoryDatabase._use_supabase():
+            try:
+                return SupabaseStore.get_user_api_setting(user_id=clean_uid)
+            except Exception as exc:
+                _history_logger.warning(f"Supabase get_user_api_setting fallback to SQLite: {exc}")
+        with TaskHistoryDatabase._db_lock:
+            TaskHistoryDatabase.initialize()
+            with contextlib.closing(TaskHistoryDatabase._get_connection()) as conn:
+                row = conn.execute(
+                    "SELECT use_own_api FROM user_api_settings WHERE user_id = ?",
+                    (clean_uid,),
+                ).fetchone()
+                return bool(row["use_own_api"]) if row else False
+
+    @classmethod
+    def _set_toggle_flag(cls, user_id: str, enabled: bool) -> bool:
+        clean_uid = (user_id or "").strip()
+        if not clean_uid:
+            raise ValueError("Sign in required.")
+        if TaskHistoryDatabase._use_supabase():
+            try:
+                return SupabaseStore.set_user_api_setting(user_id=clean_uid, use_own_api=bool(enabled))
+            except Exception as exc:
+                _history_logger.warning(f"Supabase set_user_api_setting fallback to SQLite: {exc}")
+        with TaskHistoryDatabase._db_lock:
+            TaskHistoryDatabase.initialize()
+            with contextlib.closing(TaskHistoryDatabase._get_connection()) as conn:
+                with conn:
+                    conn.execute(
+                        """
+                        INSERT INTO user_api_settings (user_id, use_own_api, updated_at)
+                        VALUES (?, ?, CURRENT_TIMESTAMP)
+                        ON CONFLICT(user_id) DO UPDATE SET
+                            use_own_api = excluded.use_own_api,
+                            updated_at = CURRENT_TIMESTAMP
+                        """,
+                        (clean_uid, 1 if enabled else 0),
+                    )
+        return bool(enabled)
+
+    @classmethod
+    def get_user_state(cls, user_id: str) -> Dict[str, Any]:
+        clean_uid = (user_id or "").strip()
+        if not clean_uid:
+            return {
+                "authenticated": False,
+                "use_own_api": False,
+                "has_all_required": False,
+                "required_providers": list(cls.REQUIRED_OWN_PROVIDERS),
+                "missing_required": list(cls.REQUIRED_OWN_PROVIDERS),
+                "provider_counts": {p: 0 for p in cls.SUPPORTED_PROVIDERS},
+                "keys": [],
+            }
+        rows = cls._list_raw_rows(clean_uid)
+        counts = {p: 0 for p in cls.SUPPORTED_PROVIDERS}
+        public_keys: List[Dict[str, Any]] = []
+        for row in rows:
+            prov = str(row.get("provider") or "").lower()
+            if prov in counts:
+                counts[prov] += 1
+            public_keys.append({
+                "id": row.get("id"),
+                "provider": prov,
+                "provider_label": cls.PROVIDER_LABELS.get(prov, prov.title()),
+                "masked": row.get("masked_key") or "••••••",
+                "created_at": row.get("created_at"),
+            })
+        missing = [p for p in cls.REQUIRED_OWN_PROVIDERS if counts.get(p, 0) < 1]
+        has_all = len(missing) == 0
+        toggle_on = cls._get_toggle_flag(clean_uid)
+        if toggle_on and not has_all:
+            toggle_on = False
+            try:
+                cls._set_toggle_flag(clean_uid, False)
+            except Exception:
+                pass
+        return {
+            "authenticated": True,
+            "use_own_api": toggle_on,
+            "has_all_required": has_all,
+            "required_providers": list(cls.REQUIRED_OWN_PROVIDERS),
+            "missing_required": missing,
+            "provider_counts": counts,
+            "keys": public_keys,
+        }
+
+    @classmethod
+    def add_key(cls, *, user_id: str, provider: str, raw_key: str) -> Dict[str, Any]:
+        from core_config.auth_manager import encrypt_user_api_key, hash_user_api_key, mask_api_key
+
+        clean_uid = (user_id or "").strip()
+        if not clean_uid:
+            raise ValueError("Please sign in or create an account to save API keys.")
+        prov, clean_key = cls.validate_provider_and_key(provider, raw_key)
+        existing_rows = cls._list_raw_rows(clean_uid)
+        key_hash = hash_user_api_key(clean_uid, prov, clean_key)
+
+        for r in existing_rows:
+            if r.get("provider") == prov and r.get("key_hash") == key_hash:
+                state = cls.get_user_state(clean_uid)
+                state["duplicate"] = True
+                state["message"] = f"This {cls.PROVIDER_LABELS[prov]} key is already in your list."
+                return state
+
+        prov_count = sum(1 for r in existing_rows if r.get("provider") == prov)
+        if prov_count >= cls.MAX_KEYS_PER_PROVIDER:
+            raise ValueError(f"Maximum {cls.MAX_KEYS_PER_PROVIDER} keys allowed per provider ({cls.PROVIDER_LABELS[prov]}).")
+        if len(existing_rows) >= cls.MAX_KEYS_PER_USER:
+            raise ValueError(f"Maximum {cls.MAX_KEYS_PER_USER} saved API keys reached.")
+
+        enc_val = encrypt_user_api_key(clean_key)
+        masked = mask_api_key(clean_key)
+
+        stored_via_supabase = False
+        if TaskHistoryDatabase._use_supabase():
+            try:
+                SupabaseStore.add_user_api_key(
+                    user_id=clean_uid,
+                    provider=prov,
+                    key_hash=key_hash,
+                    encrypted_key=enc_val,
+                    masked_key=masked,
+                )
+                stored_via_supabase = True
+            except Exception as exc:
+                _history_logger.warning(f"Supabase add_user_api_key fallback to SQLite: {exc}")
+
+        if not stored_via_supabase:
+            with TaskHistoryDatabase._db_lock:
+                TaskHistoryDatabase.initialize()
+                with contextlib.closing(TaskHistoryDatabase._get_connection()) as conn:
+                    with conn:
+                        conn.execute(
+                            """
+                            INSERT OR IGNORE INTO user_api_keys (user_id, provider, key_hash, encrypted_key, masked_key)
+                            VALUES (?, ?, ?, ?, ?)
+                            """,
+                            (clean_uid, prov, key_hash, enc_val, masked),
+                        )
+
+        state = cls.get_user_state(clean_uid)
+        state["duplicate"] = False
+        state["added_provider"] = prov
+        state["message"] = f"Added {cls.PROVIDER_LABELS[prov]} API key ({masked})."
+        return state
+
+    @classmethod
+    def delete_key(cls, *, user_id: str, key_id: int) -> Dict[str, Any]:
+        clean_uid = (user_id or "").strip()
+        if not clean_uid:
+            raise ValueError("Please sign in to manage your API keys.")
+        was_toggle_on = cls._get_toggle_flag(clean_uid)
+
+        deleted = False
+        supabase_handled = False
+        if TaskHistoryDatabase._use_supabase():
+            try:
+                deleted = SupabaseStore.delete_user_api_key(user_id=clean_uid, key_id=int(key_id))
+                supabase_handled = True
+            except Exception as exc:
+                _history_logger.warning(f"Supabase delete_user_api_key fallback to SQLite: {exc}")
+        if not supabase_handled:
+            with TaskHistoryDatabase._db_lock:
+                TaskHistoryDatabase.initialize()
+                with contextlib.closing(TaskHistoryDatabase._get_connection()) as conn:
+                    with conn:
+                        cur = conn.execute(
+                            "DELETE FROM user_api_keys WHERE id = ? AND user_id = ?",
+                            (int(key_id), clean_uid),
+                        )
+                        deleted = cur.rowcount > 0
+
+        state = cls.get_user_state(clean_uid)
+        state["deleted"] = deleted
+        state["auto_disabled_toggle"] = bool(was_toggle_on and not state["use_own_api"])
+        return state
+
+    @classmethod
+    def set_use_own_api(cls, *, user_id: str, enabled: bool) -> Dict[str, Any]:
+        clean_uid = (user_id or "").strip()
+        if not clean_uid:
+            raise ValueError("Please sign in or create an account to use your own API keys.")
+        state = cls.get_user_state(clean_uid)
+        if enabled and not state["has_all_required"]:
+            missing_labels = [cls.PROVIDER_LABELS.get(p, p) for p in state["missing_required"]]
+            raise ValueError(
+                f"To turn ON Use My Own API, add all 3 required keys (Gemini, Groq, OpenRouter). Missing: {', '.join(missing_labels)}."
+            )
+        cls._set_toggle_flag(clean_uid, bool(enabled))
+        return cls.get_user_state(clean_uid)
+
+    @classmethod
+    def get_decrypted_key_by_id(cls, *, user_id: str, key_id: int) -> Optional[Dict[str, str]]:
+        from core_config.auth_manager import decrypt_user_api_key
+
+        clean_uid = (user_id or "").strip()
+        if not clean_uid:
+            return None
+        row = None
+        supabase_handled = False
+        if TaskHistoryDatabase._use_supabase():
+            try:
+                row = SupabaseStore.get_user_api_key_by_id(user_id=clean_uid, key_id=int(key_id))
+                supabase_handled = True
+            except Exception as exc:
+                _history_logger.warning(f"Supabase get_user_api_key_by_id fallback to SQLite: {exc}")
+        if not supabase_handled:
+            with TaskHistoryDatabase._db_lock:
+                TaskHistoryDatabase.initialize()
+                with contextlib.closing(TaskHistoryDatabase._get_connection()) as conn:
+                    db_row = conn.execute(
+                        "SELECT id, user_id, provider, encrypted_key, masked_key FROM user_api_keys WHERE id = ? AND user_id = ?",
+                        (int(key_id), clean_uid),
+                    ).fetchone()
+                    row = dict(db_row) if db_row else None
+        if not row or str(row.get("user_id") or "") != clean_uid:
+            return None
+        plain = decrypt_user_api_key(str(row.get("encrypted_key") or ""))
+        if not plain:
+            return None
+        return {
+            "provider": str(row.get("provider") or "").lower(),
+            "key": plain,
+            "masked": str(row.get("masked_key") or ""),
+        }
+
+    @classmethod
+    def get_execution_key_bundle(cls, user_id: Optional[str]) -> Dict[str, Any]:
+        from core_config.auth_manager import decrypt_user_api_key
+
+        clean_uid = (user_id or "").strip()
+        empty_keys: Dict[str, List[str]] = {p: [] for p in cls.SUPPORTED_PROVIDERS}
+        if not clean_uid:
+            return {
+                "use_own_api": False,
+                "has_all_required": False,
+                "missing_required": list(cls.REQUIRED_OWN_PROVIDERS),
+                "keys": empty_keys,
+            }
+        rows = cls._list_raw_rows(clean_uid)
+        for row in rows:
+            prov = str(row.get("provider") or "").lower()
+            if prov not in empty_keys:
+                continue
+            try:
+                plain = decrypt_user_api_key(str(row.get("encrypted_key") or ""))
+            except Exception:
+                plain = ""
+            if plain:
+                empty_keys[prov].append(plain)
+        missing = [p for p in cls.REQUIRED_OWN_PROVIDERS if len(empty_keys.get(p, [])) < 1]
+        has_all = len(missing) == 0
+        toggle_on = cls._get_toggle_flag(clean_uid)
+        if toggle_on and not has_all:
+            toggle_on = False
+            try:
+                cls._set_toggle_flag(clean_uid, False)
+            except Exception:
+                pass
+        return {
+            "use_own_api": toggle_on,
+            "has_all_required": has_all,
+            "missing_required": missing,
+            "keys": empty_keys,
+        }
+
+    @classmethod
+    def resolve_execution_key_context(
+        cls,
+        *,
+        user_id: Optional[str],
+        client_use_own_api: Optional[bool] = None,
+    ) -> Dict[str, Any]:
+        """Resolve whether a run/chat must strictly use isolated user keys or server defaults."""
+        clean_uid = (user_id or "").strip() or None
+        if not clean_uid:
+            if client_use_own_api is True:
+                raise PermissionError("Please sign in or create an account to use your own API keys.")
+            return {"strict_explicit_only": False, "explicit_keys": None}
+
+        bundle = cls.get_execution_key_bundle(clean_uid)
+        db_use_own = bool(bundle.get("use_own_api"))
+
+        if client_use_own_api is True and not db_use_own:
+            if not bundle.get("has_all_required"):
+                missing_labels = [cls.PROVIDER_LABELS.get(p, p) for p in bundle.get("missing_required", [])]
+                raise ValueError(
+                    f"Use My Own API requires Google Gemini, Groq, and OpenRouter keys. Missing: {', '.join(missing_labels)}."
+                )
+            raise ValueError("Use My Own API is turned OFF on your account. Turn it ON in API Keys or refresh.")
+
+        if db_use_own:
+            if not bundle.get("has_all_required"):
+                missing_labels = [cls.PROVIDER_LABELS.get(p, p) for p in bundle.get("missing_required", [])]
+                raise ValueError(
+                    f"Use My Own API requires Google Gemini, Groq, and OpenRouter keys. Missing: {', '.join(missing_labels)}."
+                )
+            return {"strict_explicit_only": True, "explicit_keys": bundle["keys"]}
+
+        return {"strict_explicit_only": False, "explicit_keys": None}

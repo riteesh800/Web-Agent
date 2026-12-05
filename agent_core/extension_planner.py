@@ -35,7 +35,7 @@ from agent_core.document_context import (
 )
 from agent_core.provider_failover import PROVIDER_LABELS, ResilientModelBridge, construct_agent_llm
 from core_config.environment_loader import ConfigRegistry, VaultManager
-from core_config.history_db import TaskHistoryDatabase
+from core_config.history_db import TaskHistoryDatabase, UserApiKeyDatabase
 
 
 EXTENSION_PLANNER_SYSTEM_PROMPT = """
@@ -529,6 +529,16 @@ async def plan_extension_step(
     cooldowns_in = payload.get("cooldown_providers") if isinstance(payload.get("cooldown_providers"), dict) else {}
     switch_count_in = max(0, _safe_int(payload.get("switch_count"), 0))
     api_keys = payload.get("api_keys") if isinstance(payload.get("api_keys"), dict) else None
+    raw_own_flag = payload.get("use_own_api")
+    client_use_own_api = bool(raw_own_flag) if raw_own_flag is not None else None
+
+    try:
+        key_ctx = UserApiKeyDatabase.resolve_execution_key_context(
+            user_id=user_id,
+            client_use_own_api=client_use_own_api,
+        )
+    except (PermissionError, ValueError) as key_err:
+        return {"status": "error", "error": str(key_err), "own_api_error": True}
 
     logs: List[str] = []
     latest_model_event: Dict[str, Any] = {}
@@ -538,13 +548,40 @@ async def plan_extension_step(
             latest_model_event.clear()
             latest_model_event.update(evt)
 
-    bridge = _build_bridge_with_optional_overrides(
-        api_keys=api_keys,
-        cooldown_providers=cooldowns_in,
-        switch_count=switch_count_in,
-        logs=logs,
-        on_model_event=_capture_model_event,
-    )
+    if key_ctx["strict_explicit_only"]:
+        bridge = construct_agent_llm(
+            on_status_change=lambda msg: logs.append(str(msg)),
+            on_model_event=_capture_model_event,
+            persist_history=False,
+            explicit_keys=key_ctx["explicit_keys"],
+            strict_explicit_only=True,
+        )
+        if isinstance(bridge, ResilientModelBridge):
+            bridge.switch_count = max(0, _safe_int(switch_count_in, 0))
+            if isinstance(cooldowns_in, dict):
+                now_mono = time.monotonic()
+                for slot in bridge.providers:
+                    rem = cooldowns_in.get(slot.provider_id)
+                    if rem is not None:
+                        try:
+                            rem_s = float(rem)
+                            if rem_s > 0.2:
+                                slot.cooldown_until = now_mono + rem_s
+                        except (TypeError, ValueError):
+                            pass
+        if bridge is None:
+            return {
+                "status": "error",
+                "error": "No valid personal API keys found. Check your Google Gemini, Groq, and OpenRouter keys.",
+            }
+    else:
+        bridge = _build_bridge_with_optional_overrides(
+            api_keys=api_keys,
+            cooldown_providers=cooldowns_in,
+            switch_count=switch_count_in,
+            logs=logs,
+            on_model_event=_capture_model_event,
+        )
 
     if bridge is None:
         return {

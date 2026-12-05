@@ -25,7 +25,7 @@ from core_config.environment_loader import (
     configure_serverless_runtime_dirs,
     is_serverless_environment,
 )
-from core_config.history_db import ChatHistoryDatabase, TaskHistoryDatabase
+from core_config.history_db import ChatHistoryDatabase, TaskHistoryDatabase, UserApiKeyDatabase
 from core_config.supabase_store import SupabaseStore
 from core_config.auth_manager import (
     OAUTH_STATE_COOKIE_NAME,
@@ -361,73 +361,208 @@ async def delete_chat_history_action(incoming_call):
         return JSONResponse({"success": False, "error": str(caught_fault)}, status_code=500)
 
 
+def _extract_provider_error_text(exc: Exception) -> str:
+    err_msg = str(exc)
+    if hasattr(exc, "message") and exc.message:
+        err_msg = str(exc.message)
+    elif hasattr(exc, "body") and isinstance(exc.body, dict) and "error" in exc.body:
+        err = exc.body["error"]
+        if isinstance(err, dict) and "message" in err:
+            err_msg = err["message"]
+        else:
+            err_msg = str(err)
+    elif "message': '" in err_msg:
+        try:
+            start = err_msg.index("message': '") + len("message': '")
+            end = err_msg.index("'", start)
+            err_msg = err_msg[start:end]
+        except Exception:
+            pass
+    return err_msg
+
+
+async def _probe_provider_key(provider_name: str, key_val: str) -> dict[str, Any]:
+    if not key_val:
+        return {"success": False, "error": "Please enter an API key to test."}
+
+    def _run_probe() -> dict[str, Any]:
+        if provider_name == "openrouter":
+            import openai
+            client = openai.OpenAI(base_url="https://openrouter.ai/api/v1", api_key=key_val, timeout=12.0)
+            client.models.list()
+            return {"success": True, "message": "api test success"}
+
+        if provider_name == "gemini":
+            from google import genai
+            client = genai.Client(api_key=key_val)
+            client.models.generate_content(model="gemini-flash-lite-latest", contents="hi")
+            return {"success": True, "message": "api test success"}
+
+        if provider_name == "groq":
+            import openai
+            client = openai.OpenAI(base_url="https://api.groq.com/openai/v1", api_key=key_val, timeout=12.0)
+            client.models.list()
+            return {"success": True, "message": "api test success"}
+
+        if provider_name == "openai":
+            import openai
+            client = openai.OpenAI(api_key=key_val, timeout=12.0)
+            client.models.list()
+            return {"success": True, "message": "api test success"}
+
+        if provider_name == "anthropic":
+            import anthropic
+            client = anthropic.Anthropic(api_key=key_val, timeout=12.0)
+            client.models.list()
+            return {"success": True, "message": "api test success"}
+
+        return {"success": False, "error": f"Unknown provider: {provider_name}"}
+
+    try:
+        return await asyncio.wait_for(asyncio.to_thread(_run_probe), timeout=15.0)
+    except asyncio.TimeoutError:
+        return {"success": False, "error": "API validation timed out after 15s."}
+    except Exception as exc:
+        return {"success": False, "error": _extract_provider_error_text(exc)}
+
+
 async def test_key_action(incoming_call):
     try:
         payload_dict = await _read_json_dict(incoming_call)
         provider_name = str(payload_dict.get("provider") or "").strip().lower()
         key_val = str(payload_dict.get("key") or "").strip()
-
-        if not key_val:
-            return JSONResponse({"success": False, "error": "Please enter an API key to test."}, status_code=200)
-
-        def _probe_provider() -> dict[str, Any]:
-            if provider_name == "openrouter":
-                import openai
-                client = openai.OpenAI(base_url="https://openrouter.ai/api/v1", api_key=key_val, timeout=12.0)
-                client.models.list()
-                return {"success": True, "message": "api test success"}
-
-            if provider_name == "gemini":
-                from google import genai
-                client = genai.Client(api_key=key_val)
-                client.models.generate_content(model="gemini-flash-lite-latest", contents="hi")
-                return {"success": True, "message": "api test success"}
-
-            if provider_name == "groq":
-                import openai
-                client = openai.OpenAI(base_url="https://api.groq.com/openai/v1", api_key=key_val, timeout=12.0)
-                client.models.list()
-                return {"success": True, "message": "api test success"}
-
-            if provider_name == "openai":
-                import openai
-                client = openai.OpenAI(api_key=key_val, timeout=12.0)
-                client.models.list()
-                return {"success": True, "message": "api test success"}
-
-            if provider_name == "anthropic":
-                import anthropic
-                client = anthropic.Anthropic(api_key=key_val, timeout=12.0)
-                client.models.list()
-                return {"success": True, "message": "api test success"}
-
-            return {"success": False, "error": f"Unknown provider: {provider_name}"}
-
-        probe_result = await asyncio.wait_for(asyncio.to_thread(_probe_provider), timeout=15.0)
+        probe_result = await _probe_provider_key(provider_name, key_val)
         return JSONResponse(probe_result, status_code=200)
-
-    except asyncio.TimeoutError:
-        return JSONResponse({"success": False, "error": "API validation timed out after 15s."}, status_code=200)
     except ValueError as validation_err:
         return JSONResponse({"success": False, "error": str(validation_err)}, status_code=200)
     except Exception as exc:
-        err_msg = str(exc)
-        if hasattr(exc, "message") and exc.message:
-            err_msg = str(exc.message)
-        elif hasattr(exc, "body") and isinstance(exc.body, dict) and "error" in exc.body:
-            err = exc.body["error"]
-            if isinstance(err, dict) and "message" in err:
-                err_msg = err["message"]
-            else:
-                err_msg = str(err)
-        elif "message': '" in err_msg:
-            try:
-                start = err_msg.index("message': '") + len("message': '")
-                end = err_msg.index("'", start)
-                err_msg = err_msg[start:end]
-            except Exception:
-                pass
-        return JSONResponse({"success": False, "error": err_msg}, status_code=200)
+        return JSONResponse({"success": False, "error": _extract_provider_error_text(exc)}, status_code=200)
+
+
+async def get_user_keys_action(incoming_call):
+    user = resolve_user_from_request(incoming_call)
+    if not user:
+        return JSONResponse(
+            {
+                **UserApiKeyDatabase.get_user_state(""),
+                "auth_required": True,
+            },
+            headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
+        )
+    try:
+        state = await asyncio.to_thread(UserApiKeyDatabase.get_user_state, user["id"])
+        return JSONResponse(
+            {**state, "auth_required": False},
+            headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
+        )
+    except Exception as exc:
+        return JSONResponse({"error": str(exc), "authenticated": True, "keys": []}, status_code=500)
+
+
+async def add_user_key_action(incoming_call):
+    user = resolve_user_from_request(incoming_call)
+    if not user:
+        return JSONResponse(
+            {"success": False, "auth_required": True, "error": "Please sign in or create an account to save your API keys."},
+            status_code=401,
+        )
+    try:
+        body = await _read_json_dict(incoming_call)
+        provider = str(body.get("provider") or "").strip().lower()
+        raw_key = str(body.get("key") or "").strip()
+        state = await asyncio.to_thread(
+            UserApiKeyDatabase.add_key,
+            user_id=user["id"],
+            provider=provider,
+            raw_key=raw_key,
+        )
+        return JSONResponse({"success": True, **state})
+    except ValueError as val_err:
+        return JSONResponse({"success": False, "error": str(val_err)}, status_code=400)
+    except Exception as exc:
+        return JSONResponse({"success": False, "error": str(exc)}, status_code=500)
+
+
+async def delete_user_key_action(incoming_call):
+    user = resolve_user_from_request(incoming_call)
+    if not user:
+        return JSONResponse(
+            {"success": False, "auth_required": True, "error": "Please sign in to manage your API keys."},
+            status_code=401,
+        )
+    raw_id = incoming_call.path_params.get("key_id") or incoming_call.query_params.get("id")
+    if raw_id is None:
+        try:
+            body = await incoming_call.json()
+            if isinstance(body, dict):
+                raw_id = body.get("id")
+        except Exception:
+            raw_id = None
+    try:
+        key_id = int(str(raw_id).strip())
+    except (TypeError, ValueError):
+        return JSONResponse({"success": False, "error": "Valid API key id is required."}, status_code=400)
+
+    try:
+        state = await asyncio.to_thread(
+            UserApiKeyDatabase.delete_key,
+            user_id=user["id"],
+            key_id=key_id,
+        )
+        if not state.get("deleted"):
+            return JSONResponse({"success": False, "error": "API key not found for this account."}, status_code=404)
+        return JSONResponse({"success": True, **state})
+    except Exception as exc:
+        return JSONResponse({"success": False, "error": str(exc)}, status_code=500)
+
+
+async def toggle_user_keys_mode_action(incoming_call):
+    user = resolve_user_from_request(incoming_call)
+    if not user:
+        return JSONResponse(
+            {"success": False, "auth_required": True, "error": "Please sign in or create an account to use your own API keys."},
+            status_code=401,
+        )
+    try:
+        body = await _read_json_dict(incoming_call)
+        enabled = _parse_bool_flag(body.get("enabled"), default=False)
+        state = await asyncio.to_thread(
+            UserApiKeyDatabase.set_use_own_api,
+            user_id=user["id"],
+            enabled=enabled,
+        )
+        return JSONResponse({"success": True, **state})
+    except ValueError as val_err:
+        return JSONResponse({"success": False, "error": str(val_err)}, status_code=400)
+    except Exception as exc:
+        return JSONResponse({"success": False, "error": str(exc)}, status_code=500)
+
+
+async def test_saved_user_key_action(incoming_call):
+    user = resolve_user_from_request(incoming_call)
+    if not user:
+        return JSONResponse(
+            {"success": False, "auth_required": True, "error": "Please sign in to test saved API keys."},
+            status_code=401,
+        )
+    try:
+        body = await _read_json_dict(incoming_call)
+        key_id = int(str(body.get("id") or "").strip())
+    except (TypeError, ValueError):
+        return JSONResponse({"success": False, "error": "Valid API key id is required."}, status_code=400)
+
+    try:
+        record = await asyncio.to_thread(
+            UserApiKeyDatabase.get_decrypted_key_by_id,
+            user_id=user["id"],
+            key_id=key_id,
+        )
+        if not record:
+            return JSONResponse({"success": False, "error": "API key not found for this account."}, status_code=404)
+        probe_result = await _probe_provider_key(record["provider"], record["key"])
+        return JSONResponse(probe_result, status_code=200)
+    except Exception as exc:
+        return JSONResponse({"success": False, "error": _extract_provider_error_text(exc)}, status_code=200)
 
 
 async def save_token_action(incoming_call):
@@ -471,6 +606,19 @@ async def dialogue_turn_action(incoming_call):
         if not client_question:
             return JSONResponse({"error": "Query message cannot be blank"}, status_code=400)
 
+        raw_own_flag = payload_dict.get("use_own_api")
+        client_use_own_api = _parse_bool_flag(raw_own_flag) if raw_own_flag is not None else None
+        try:
+            key_ctx = await asyncio.to_thread(
+                UserApiKeyDatabase.resolve_execution_key_context,
+                user_id=user_id,
+                client_use_own_api=client_use_own_api,
+            )
+        except PermissionError as auth_err:
+            return JSONResponse({"error": str(auth_err), "reply": f"❌ {auth_err}", "auth_required": True}, status_code=401)
+        except ValueError as key_err:
+            return JSONResponse({"error": str(key_err), "reply": f"❌ {key_err}"}, status_code=400)
+
         effective_context = attached_findings
         if doc_slot_key:
             active_doc = doc_store.get_active_document(slot_key=doc_slot_key)
@@ -480,12 +628,22 @@ async def dialogue_turn_action(incoming_call):
 
         ConfigRegistry.sync_environment()
         try:
-            assistant_statement = await execute_dialogue_query(
-                prompt_query=client_question,
-                past_conversation=prior_messages,
-                context_brief=effective_context,
-                timeout_allowance=12.0,
-            )
+            if key_ctx["strict_explicit_only"]:
+                assistant_statement = await execute_dialogue_query(
+                    prompt_query=client_question,
+                    past_conversation=prior_messages,
+                    context_brief=effective_context,
+                    timeout_allowance=12.0,
+                    explicit_keys=key_ctx["explicit_keys"],
+                    strict_explicit_only=True,
+                )
+            else:
+                assistant_statement = await execute_dialogue_query(
+                    prompt_query=client_question,
+                    past_conversation=prior_messages,
+                    context_brief=effective_context,
+                    timeout_allowance=12.0,
+                )
         finally:
             if doc_slot_key and doc_store.get_status(slot_key=doc_slot_key).get("has_document"):
                 try:
@@ -786,6 +944,21 @@ async def browser_agent_stream(incoming_call):
     user_id = user["id"] if user else None
     doc_slot_key = slot_key_for_user(user_id)
 
+    raw_own_param = incoming_call.query_params.get("use_own_api")
+    client_use_own_api = _parse_bool_flag(raw_own_param) if raw_own_param is not None else None
+    try:
+        key_ctx = UserApiKeyDatabase.resolve_execution_key_context(
+            user_id=user_id,
+            client_use_own_api=client_use_own_api,
+        )
+    except (PermissionError, ValueError) as key_err:
+        key_err_msg = str(key_err)
+
+        async def _own_api_guard_stream():
+            yield f"data: {json.dumps({'type': 'error', 'text': key_err_msg})}\n\n"
+            yield f"data: {json.dumps({'type': 'done'})}\n\n"
+        return StreamingResponse(_own_api_guard_stream(), media_type="text/event-stream")
+
     use_doc_param = incoming_call.query_params.get("use_document")
     doc_id_param = (incoming_call.query_params.get("doc_id") or "").strip() or None
     doc_store = AttachedDocumentStore.get_store()
@@ -948,6 +1121,9 @@ async def browser_agent_stream(incoming_call):
                     "persist_history": True,
                     "dynamic_context_hook": _live_doc_context_hook,
                 }
+                if key_ctx["strict_explicit_only"]:
+                    llm_kwargs["explicit_keys"] = key_ctx["explicit_keys"]
+                    llm_kwargs["strict_explicit_only"] = True
 
                 llm_task = asyncio.create_task(
                     asyncio.to_thread(
@@ -1032,7 +1208,7 @@ async def browser_agent_stream(incoming_call):
                     except BaseException:
                         pass
                     raise
-                if llm_runtime is None and not ConfigRegistry.lookup_secret("BROWSER_USE_API_KEY"):
+                if llm_runtime is None and (key_ctx["strict_explicit_only"] or not ConfigRegistry.lookup_secret("BROWSER_USE_API_KEY")):
                     raise ValueError(
                         "No AI provider API keys configured (Gemini, Groq, or OpenRouter). "
                         "Open API settings in the top bar to save a key."
@@ -1360,7 +1536,9 @@ async def extension_step_action(incoming_call):
     try:
         result = await plan_extension_step(body, user_id=user_id)
         status_code = 200 if result.get("status") == "ok" else 400
-        if status_code == 400 and "provider key" in str(result.get("error", "")).lower():
+        if result.get("own_api_error") and "sign in" in str(result.get("error", "")).lower():
+            status_code = 401
+        elif status_code == 400 and "provider key" in str(result.get("error", "")).lower():
             status_code = 503
         return JSONResponse(result, status_code=status_code)
     except Exception as exc:
@@ -1485,6 +1663,12 @@ def build_server_app():
         Route("/api/document/toggle", toggle_document_mode_action, methods=["POST"]),
         Route("/api/chat", dialogue_turn_action, methods=["POST"]),
         Route("/api/keys", get_keys_action, methods=["GET"]),
+        Route("/api/user-keys", get_user_keys_action, methods=["GET"]),
+        Route("/api/user-keys", add_user_key_action, methods=["POST"]),
+        Route("/api/user-keys", delete_user_key_action, methods=["DELETE"]),
+        Route("/api/user-keys/{key_id:int}", delete_user_key_action, methods=["DELETE"]),
+        Route("/api/user-keys/toggle", toggle_user_keys_mode_action, methods=["POST"]),
+        Route("/api/user-keys/test", test_saved_user_key_action, methods=["POST"]),
         Route("/api/history", get_task_history_action, methods=["GET"]),
         Route("/api/history", record_task_history_action, methods=["POST"]),
         Route("/api/test-key", test_key_action, methods=["POST"]),

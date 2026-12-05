@@ -500,6 +500,7 @@ function syncAuthUi() {
             docToggle.checked = false;
         }
     }
+    renderOwnApiPanel();
 }
 
 function setAuthFeedback(message, isError = true) {
@@ -620,6 +621,7 @@ async function onAuthenticatedUserChanged(user) {
             fetchTaskHistory(),
             fetchAttachedDocumentStatus(),
             fetchChatHistory(),
+            fetchUserApiKeys(),
         ]);
     } else {
         conversationHistoryRecords = [];
@@ -630,6 +632,10 @@ async function onAuthenticatedUserChanged(user) {
         }
         clearDocumentAfterQuery(true);
         hideTaskHistory();
+        resetUserApiKeysState();
+        renderOwnApiPanel();
+        syncCurrentProviderDisplay();
+        syncStandbyModelIndicator();
     }
 }
 
@@ -648,6 +654,7 @@ async function fetchAuthSession() {
         syncAuthUi();
         if (currentAuthUser) {
             fetchChatHistory();
+            fetchUserApiKeys();
         }
         return currentAuthUser;
     } catch (err) {
@@ -1444,6 +1451,14 @@ let cachedEnvKeys = {
 };
 let cachedKeyConfigured = {};
 let isServerlessHost = false;
+let userApiKeysState = {
+    authenticated: false,
+    use_own_api: false,
+    has_all_required: false,
+    missing_required: ['gemini', 'groq', 'openrouter'],
+    provider_counts: { gemini: 0, groq: 0, openrouter: 0, openai: 0, anthropic: 0 },
+    keys: [],
+};
 
 const providerPortalMap = {
     openrouter: 'https://openrouter.ai/keys',
@@ -1452,6 +1467,285 @@ const providerPortalMap = {
     openai: 'https://platform.openai.com/api-keys',
     anthropic: 'https://console.anthropic.com/settings/keys',
 };
+
+function resetUserApiKeysState() {
+    userApiKeysState = {
+        authenticated: false,
+        use_own_api: false,
+        has_all_required: false,
+        missing_required: ['gemini', 'groq', 'openrouter'],
+        provider_counts: { gemini: 0, groq: 0, openrouter: 0, openai: 0, anthropic: 0 },
+        keys: [],
+    };
+}
+
+function applyUserApiKeysPayload(data) {
+    if (!data || typeof data !== 'object') return;
+    userApiKeysState = {
+        authenticated: Boolean(data.authenticated),
+        use_own_api: Boolean(data.use_own_api),
+        has_all_required: Boolean(data.has_all_required),
+        missing_required: Array.isArray(data.missing_required) ? data.missing_required : ['gemini', 'groq', 'openrouter'],
+        provider_counts: (data.provider_counts && typeof data.provider_counts === 'object')
+            ? data.provider_counts
+            : { gemini: 0, groq: 0, openrouter: 0, openai: 0, anthropic: 0 },
+        keys: Array.isArray(data.keys) ? data.keys : [],
+    };
+    renderOwnApiPanel();
+    syncCurrentProviderDisplay();
+    syncStandbyModelIndicator();
+}
+
+async function fetchUserApiKeys() {
+    try {
+        const res = await fetch('/api/user-keys');
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data.auth_required || !data.authenticated) {
+            resetUserApiKeysState();
+            renderOwnApiPanel();
+            syncCurrentProviderDisplay();
+            syncStandbyModelIndicator();
+            return;
+        }
+        applyUserApiKeysPayload(data);
+    } catch (err) {
+        console.warn('Failed to fetch user API keys:', err);
+    }
+}
+
+function renderOwnApiPanel() {
+    const toggle = document.getElementById('useOwnApiToggle');
+    const stateBadge = document.getElementById('ownApiStateBadge');
+    const lockNotice = document.getElementById('apiAuthLockNotice');
+    const listWrap = document.getElementById('userAddedApiKeysSection');
+    const listEl = document.getElementById('userAddedApiKeysList');
+
+    const isOwnOn = Boolean(currentAuthUser && userApiKeysState.use_own_api);
+    if (toggle) {
+        toggle.checked = isOwnOn;
+    }
+    if (stateBadge) {
+        stateBadge.className = `doc-state-badge ${isOwnOn ? 'state-on' : 'state-off'}`;
+        stateBadge.textContent = isOwnOn ? 'ON · Your APIs Only' : 'OFF · Default Server';
+    }
+    if (lockNotice) {
+        const showLock = Boolean(authStatusKnown && !currentAuthUser);
+        lockNotice.style.display = showLock ? 'flex' : 'none';
+    }
+
+    const counts = userApiKeysState.provider_counts || {};
+    [
+        ['gemini', 'reqKeyChipGemini', 'Gemini'],
+        ['groq', 'reqKeyChipGroq', 'Groq'],
+        ['openrouter', 'reqKeyChipOpenrouter', 'OpenRouter'],
+    ].forEach(([pid, chipId, label]) => {
+        const chip = document.getElementById(chipId);
+        if (!chip) return;
+        const ready = Boolean(currentAuthUser && (counts[pid] || 0) > 0);
+        chip.className = `own-req-chip${ready ? ' is-ready' : ''}`;
+        chip.textContent = ready ? `✓ ${label}${counts[pid] > 1 ? ` (${counts[pid]})` : ''}` : label;
+    });
+
+    if (listWrap && listEl) {
+        const items = (currentAuthUser && Array.isArray(userApiKeysState.keys)) ? userApiKeysState.keys : [];
+        if (items.length === 0) {
+            listWrap.style.display = 'none';
+            listEl.innerHTML = '';
+        } else {
+            listWrap.style.display = 'flex';
+            listEl.innerHTML = '';
+            items.forEach((item) => {
+                const row = document.createElement('div');
+                row.className = 'user-key-row';
+
+                const meta = document.createElement('div');
+                meta.className = 'user-key-meta';
+                const provEl = document.createElement('span');
+                provEl.className = 'user-key-provider';
+                provEl.textContent = item.provider_label || item.provider || '';
+                const maskEl = document.createElement('span');
+                maskEl.className = 'user-key-masked';
+                maskEl.textContent = item.masked || '••••••';
+                meta.appendChild(provEl);
+                meta.appendChild(maskEl);
+
+                const actions = document.createElement('div');
+                actions.className = 'user-key-actions';
+
+                const testBtn = document.createElement('button');
+                testBtn.type = 'button';
+                testBtn.className = 'btn btn-subtle';
+                testBtn.textContent = 'Test';
+                testBtn.addEventListener('click', () => testSavedUserKey(item.id, testBtn));
+
+                const delBtn = document.createElement('button');
+                delBtn.type = 'button';
+                delBtn.className = 'btn btn-danger-subtle';
+                delBtn.textContent = 'Remove';
+                delBtn.addEventListener('click', () => deleteUserApiKey(item.id));
+
+                actions.appendChild(testBtn);
+                actions.appendChild(delBtn);
+                row.appendChild(meta);
+                row.appendChild(actions);
+                listEl.appendChild(row);
+            });
+        }
+    }
+}
+
+function selectNextMissingRequiredProvider() {
+    const select = document.getElementById('apiProviderSelect');
+    if (!select) return;
+    const missing = Array.isArray(userApiKeysState.missing_required) ? userApiKeysState.missing_required : [];
+    if (missing.length > 0 && missing[0] !== select.value) {
+        select.value = missing[0];
+        syncCurrentProviderDisplay();
+    }
+}
+
+async function onOwnApiToggleChanged() {
+    const toggle = document.getElementById('useOwnApiToggle');
+    const feedbackBox = document.getElementById('apiFeedbackBox');
+    if (!toggle) return;
+    const wantEnable = Boolean(toggle.checked);
+
+    if (!currentAuthUser) {
+        toggle.checked = false;
+        if (feedbackBox) {
+            feedbackBox.className = 'api-feedback-msg api-feedback-error';
+            feedbackBox.textContent = 'Sign in or create an account to use your own API keys.';
+            feedbackBox.style.display = 'block';
+        }
+        openAuthModal('login');
+        showUiToast('Sign in to use your own API keys.', 'warn');
+        return;
+    }
+
+    if (wantEnable && !userApiKeysState.has_all_required) {
+        toggle.checked = false;
+        const missingLabels = (userApiKeysState.missing_required || []).map((p) => (
+            p === 'gemini' ? 'Google Gemini' : (p === 'groq' ? 'Groq' : 'OpenRouter')
+        ));
+        if (feedbackBox) {
+            feedbackBox.className = 'api-feedback-msg api-feedback-error';
+            feedbackBox.textContent = `Add all 3 required keys (Gemini, Groq, OpenRouter) before turning ON. Missing: ${missingLabels.join(', ')}.`;
+            feedbackBox.style.display = 'block';
+        }
+        selectNextMissingRequiredProvider();
+        renderOwnApiPanel();
+        return;
+    }
+
+    toggle.disabled = true;
+    try {
+        const res = await fetch('/api/user-keys/toggle', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ enabled: wantEnable }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.status === 401 || data.auth_required) {
+            toggle.checked = false;
+            openAuthModal('login');
+            return;
+        }
+        if (!res.ok || !data.success) {
+            toggle.checked = false;
+            if (feedbackBox) {
+                feedbackBox.className = 'api-feedback-msg api-feedback-error';
+                feedbackBox.textContent = data.error || 'Could not update Use My Own API toggle.';
+                feedbackBox.style.display = 'block';
+            }
+            renderOwnApiPanel();
+            return;
+        }
+        applyUserApiKeysPayload(data);
+        if (feedbackBox) {
+            feedbackBox.className = 'api-feedback-msg api-feedback-success';
+            feedbackBox.textContent = data.use_own_api
+                ? 'Use My Own API is ON — requests now use only your saved API keys.'
+                : 'Use My Own API is OFF — using default server APIs.';
+            feedbackBox.style.display = 'block';
+        }
+    } catch (err) {
+        toggle.checked = Boolean(userApiKeysState.use_own_api);
+        if (feedbackBox) {
+            feedbackBox.className = 'api-feedback-msg api-feedback-error';
+            feedbackBox.textContent = `Network error: ${err.message}`;
+            feedbackBox.style.display = 'block';
+        }
+    } finally {
+        toggle.disabled = false;
+    }
+}
+
+async function testSavedUserKey(keyId, btnEl) {
+    const feedbackBox = document.getElementById('apiFeedbackBox');
+    if (btnEl) {
+        btnEl.disabled = true;
+        btnEl.textContent = '...';
+    }
+    try {
+        const res = await fetch('/api/user-keys/test', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: keyId }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (feedbackBox) {
+            feedbackBox.className = `api-feedback-msg ${res.ok && data.success ? 'api-feedback-success' : 'api-feedback-error'}`;
+            feedbackBox.textContent = (res.ok && data.success) ? 'api test success' : (data.error || 'API validation failed');
+            feedbackBox.style.display = 'block';
+        }
+    } catch (err) {
+        if (feedbackBox) {
+            feedbackBox.className = 'api-feedback-msg api-feedback-error';
+            feedbackBox.textContent = `Network error: ${err.message}`;
+            feedbackBox.style.display = 'block';
+        }
+    } finally {
+        if (btnEl) {
+            btnEl.disabled = false;
+            btnEl.textContent = 'Test';
+        }
+    }
+}
+
+async function deleteUserApiKey(keyId) {
+    const feedbackBox = document.getElementById('apiFeedbackBox');
+    try {
+        const res = await fetch(`/api/user-keys/${encodeURIComponent(keyId)}`, { method: 'DELETE' });
+        const data = await res.json().catch(() => ({}));
+        if (res.status === 401 || data.auth_required) {
+            openAuthModal('login');
+            return;
+        }
+        if (!res.ok || !data.success) {
+            if (feedbackBox) {
+                feedbackBox.className = 'api-feedback-msg api-feedback-error';
+                feedbackBox.textContent = data.error || 'Failed to remove API key.';
+                feedbackBox.style.display = 'block';
+            }
+            return;
+        }
+        applyUserApiKeysPayload(data);
+        if (feedbackBox) {
+            feedbackBox.className = `api-feedback-msg ${data.auto_disabled_toggle ? 'api-feedback-error' : 'api-feedback-success'}`;
+            feedbackBox.textContent = data.auto_disabled_toggle
+                ? 'Key removed. Use My Own API turned OFF (missing required key) — using default server API.'
+                : 'API key removed.';
+            feedbackBox.style.display = 'block';
+        }
+    } catch (err) {
+        if (feedbackBox) {
+            feedbackBox.className = 'api-feedback-msg api-feedback-error';
+            feedbackBox.textContent = `Network error: ${err.message}`;
+            feedbackBox.style.display = 'block';
+        }
+    }
+}
 
 async function fetchEnvKeys() {
     try {
@@ -1472,6 +1766,10 @@ async function fetchEnvKeys() {
 }
 
 function hasConfiguredProvider(providerId) {
+    if (currentAuthUser && userApiKeysState.use_own_api) {
+        const counts = userApiKeysState.provider_counts || {};
+        return Boolean((counts[providerId] || 0) > 0);
+    }
     return Boolean(cachedEnvKeys[providerId] || cachedKeyConfigured[providerId]);
 }
 
@@ -1486,11 +1784,13 @@ function getProviderStyleClass(providerId) {
 }
 
 function resolveStandbyProviderInfo() {
-    if (hasConfiguredProvider('gemini')) return { provider: 'gemini', label: 'Google Gemini', short: 'Ready: Gemini' };
-    if (hasConfiguredProvider('groq')) return { provider: 'groq', label: 'Groq', short: 'Ready: Groq' };
-    if (hasConfiguredProvider('openrouter')) return { provider: 'openrouter', label: 'OpenRouter', short: 'Ready: OpenRouter' };
-    if (hasConfiguredProvider('openai')) return { provider: 'openai', label: 'OpenAI', short: 'Ready: OpenAI' };
-    if (hasConfiguredProvider('anthropic')) return { provider: 'anthropic', label: 'Anthropic Claude', short: 'Ready: Anthropic' };
+    const ownPrefix = Boolean(currentAuthUser && userApiKeysState.use_own_api);
+    const tag = ownPrefix ? 'Own API' : 'Ready';
+    if (hasConfiguredProvider('gemini')) return { provider: 'gemini', label: 'Google Gemini', short: `${tag}: Gemini` };
+    if (hasConfiguredProvider('groq')) return { provider: 'groq', label: 'Groq', short: `${tag}: Groq` };
+    if (hasConfiguredProvider('openrouter')) return { provider: 'openrouter', label: 'OpenRouter', short: `${tag}: OpenRouter` };
+    if (hasConfiguredProvider('openai')) return { provider: 'openai', label: 'OpenAI', short: `${tag}: OpenAI` };
+    if (hasConfiguredProvider('anthropic')) return { provider: 'anthropic', label: 'Anthropic Claude', short: `${tag}: Anthropic` };
     return { provider: '', label: 'Initializing', short: 'No API Key' };
 }
 
@@ -1500,14 +1800,15 @@ function syncStandbyModelIndicator() {
     if (hasConfiguredProvider('gemini')) configured.push('Gemini');
     if (hasConfiguredProvider('groq')) configured.push('Groq');
     if (hasConfiguredProvider('openrouter')) configured.push('OpenRouter');
+    const ownSuffix = (currentAuthUser && userApiKeysState.use_own_api) ? ' (Yours)' : '';
 
     const chainPill = document.getElementById('engineChainPill');
     if (chainPill) {
         if (configured.length > 0) {
-            chainPill.innerHTML = `${SVG_ICONS.bolt}<span>${escapeHtml(configured.join(' · '))}</span>`;
+            chainPill.innerHTML = `${SVG_ICONS.bolt}<span>${escapeHtml(configured.join(' · ') + ownSuffix)}</span>`;
         } else if (hasConfiguredProvider('openai') || hasConfiguredProvider('anthropic')) {
             const single = hasConfiguredProvider('openai') ? 'OpenAI' : 'Anthropic';
-            chainPill.innerHTML = `${SVG_ICONS.bolt}<span>${escapeHtml(single)}</span>`;
+            chainPill.innerHTML = `${SVG_ICONS.bolt}<span>${escapeHtml(single + ownSuffix)}</span>`;
         } else {
             chainPill.innerHTML = `${SVG_ICONS.bolt}<span>No Engine</span>`;
         }
@@ -1559,18 +1860,23 @@ function syncCurrentProviderDisplay() {
 
     if (!select || !input) return;
 
-    const currentProvider = select.value || 'openrouter';
-    const savedKey = cachedEnvKeys[currentProvider] || '';
+    const currentProvider = select.value || 'gemini';
+    const savedKey = (!currentAuthUser && !isRemoteHosted() && !isServerlessHost) ? (cachedEnvKeys[currentProvider] || '') : '';
+    const userCount = (currentAuthUser && userApiKeysState.provider_counts) ? (userApiKeysState.provider_counts[currentProvider] || 0) : 0;
 
-    // "if that api already there in .env it should set from there only in the very next movment of selecting api provider name"
-    input.value = savedKey;
+    if (!isRemoteHosted() && !isServerlessHost && !currentAuthUser) {
+        input.value = savedKey;
+    }
 
     if (portalLink && providerPortalMap[currentProvider]) {
         portalLink.href = providerPortalMap[currentProvider];
     }
 
     if (statusTag) {
-        if (savedKey) {
+        if (userCount > 0) {
+            statusTag.className = 'env-tag-badge badge-set';
+            statusTag.textContent = `Saved (${userCount})`;
+        } else if (savedKey) {
             statusTag.className = 'env-tag-badge badge-set';
             statusTag.textContent = 'Set in .env';
         } else if (cachedKeyConfigured[currentProvider]) {
@@ -1578,7 +1884,7 @@ function syncCurrentProviderDisplay() {
             statusTag.textContent = 'Configured on Server';
         } else {
             statusTag.className = 'env-tag-badge badge-empty';
-            statusTag.textContent = isServerlessHost ? 'Not configured' : 'Not in .env';
+            statusTag.textContent = (isServerlessHost || isRemoteHosted()) ? 'Not configured' : 'Not in .env';
         }
     }
 }
@@ -1592,6 +1898,11 @@ function toggleApiModal() {
         const feedbackBox = document.getElementById('apiFeedbackBox');
         if (feedbackBox) feedbackBox.style.display = 'none';
         fetchEnvKeys();
+        if (currentAuthUser) {
+            fetchUserApiKeys();
+        } else {
+            renderOwnApiPanel();
+        }
     } else {
         closeApiModal();
     }
@@ -1700,11 +2011,52 @@ async function setCurrentApi() {
         return;
     }
 
+    const useAccountStorage = Boolean(currentAuthUser || isRemoteHosted() || isServerlessHost);
+    if (useAccountStorage && !currentAuthUser) {
+        feedbackBox.className = 'api-feedback-msg api-feedback-error';
+        feedbackBox.textContent = 'Please sign in or create an account to save your own API keys.';
+        feedbackBox.style.display = 'block';
+        openAuthModal('login');
+        return;
+    }
+
     setBtn.disabled = true;
     const originalText = setBtn.innerHTML;
-    setBtn.innerHTML = '<span>Saving...</span>';
+    setBtn.innerHTML = '<span>Adding...</span>';
 
     try {
+        if (useAccountStorage) {
+            const response = await fetch('/api/user-keys', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ provider, key }),
+            });
+            const result = await response.json().catch(() => ({}));
+            if (response.status === 401 || result.auth_required) {
+                feedbackBox.className = 'api-feedback-msg api-feedback-error';
+                feedbackBox.textContent = result.error || 'Please sign in to save your own API keys.';
+                feedbackBox.style.display = 'block';
+                openAuthModal('login');
+                return;
+            }
+            if (response.ok && result.success) {
+                applyUserApiKeysPayload(result);
+                input.value = '';
+                selectNextMissingRequiredProvider();
+                feedbackBox.className = 'api-feedback-msg api-feedback-success';
+                const extraHint = (result.has_all_required && !result.use_own_api)
+                    ? ' All 3 required keys added — turn ON "Use My Own API" above to activate them.'
+                    : '';
+                feedbackBox.textContent = `${result.message || 'API key added.'}${extraHint}`;
+                feedbackBox.style.display = 'block';
+            } else {
+                feedbackBox.className = 'api-feedback-msg api-feedback-error';
+                feedbackBox.textContent = result.error || 'Failed to add API key.';
+                feedbackBox.style.display = 'block';
+            }
+            return;
+        }
+
         const response = await fetch('/api/save-key', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -2356,6 +2708,18 @@ function triggerBrowserWorkflow() {
     }
     pendingRunAfterPermissions = false;
 
+    const ownApiToggle = document.getElementById('useOwnApiToggle');
+    const useOwnApiRequested = Boolean(userApiKeysState.use_own_api || (ownApiToggle && ownApiToggle.checked));
+    if (useOwnApiRequested) {
+        if (!currentAuthUser || !userApiKeysState.has_all_required) {
+            showUiToast('Use My Own API requires signing in and saving Gemini, Groq, and OpenRouter keys.', 'warn');
+            const modal = document.getElementById('apiConfigModal');
+            if (modal) modal.style.display = 'block';
+            renderOwnApiPanel();
+            return;
+        }
+    }
+
     const useDocToggle = document.getElementById('useAttachedDocToggle');
     const useDocument = Boolean(useDocToggle ? useDocToggle.checked : attachedDocumentState.useDocument);
     if (useDocument && !attachedDocumentState.hasDocument) {
@@ -2437,9 +2801,11 @@ function triggerBrowserWorkflow() {
     if (useExtensionBridge) {
         lastExtensionTaskDirective = directiveQuery;
         const cleanSessionKeys = {};
-        for (const [k, v] of Object.entries(sessionOverrideApiKeys || {})) {
-            if (v && typeof v === 'string' && !v.includes('...')) {
-                cleanSessionKeys[k] = v;
+        if (!useOwnApiRequested && !remoteHost && !currentAuthUser) {
+            for (const [k, v] of Object.entries(sessionOverrideApiKeys || {})) {
+                if (v && typeof v === 'string' && !v.includes('...')) {
+                    cleanSessionKeys[k] = v;
+                }
             }
         }
         const apiOrigin = (typeof window !== 'undefined' && window.location && window.location.origin && window.location.origin !== 'null')
@@ -2458,6 +2824,7 @@ function triggerBrowserWorkflow() {
             apiBase: browserApiBase || apiOrigin,
             maxSteps: 20,
             apiKeys: cleanSessionKeys,
+            useOwnApi: useOwnApiRequested,
             runToken: activeRunToken,
         });
         return;
@@ -2500,6 +2867,11 @@ function triggerBrowserWorkflow() {
 
     const modeValue = remoteHost ? 'cloud' : (useOpenBrowser ? 'attached' : 'isolated');
     let connectionUrl = `${browserApiBase}/api/run?task=${encodeURIComponent(directiveQuery)}&background_mode=${effectiveBackground}&headless=${effectiveBackground}&browser_mode=${modeValue}&use_document=${useDocument}&run_token=${encodeURIComponent(activeRunToken)}`;
+    if (useOwnApiRequested) {
+        connectionUrl += '&use_own_api=true';
+    } else if (currentAuthUser || remoteHost) {
+        connectionUrl += '&use_own_api=false';
+    }
     if (detectedClientBrowser && detectedClientBrowser.id) {
         connectionUrl += `&browser=${encodeURIComponent(detectedClientBrowser.id)}`;
     }
@@ -2976,6 +3348,16 @@ async function sendUserQuery() {
     const userQueryText = promptField.value.trim();
     if (!userQueryText) return;
 
+    const ownApiToggle = document.getElementById('useOwnApiToggle');
+    const useOwnApiRequested = Boolean(userApiKeysState.use_own_api || (ownApiToggle && ownApiToggle.checked));
+    if (useOwnApiRequested && (!currentAuthUser || !userApiKeysState.has_all_required)) {
+        showUiToast('Use My Own API requires signing in and saving Gemini, Groq, and OpenRouter keys.', 'warn');
+        const modal = document.getElementById('apiConfigModal');
+        if (modal) modal.style.display = 'block';
+        renderOwnApiPanel();
+        return;
+    }
+
     isChatSending = true;
     appendMessageBubble('user', userQueryText);
     promptField.value = '';
@@ -2994,6 +3376,7 @@ async function sendUserQuery() {
                 message: userQueryText,
                 history: conversationHistoryRecords,
                 context: retainedResearchOutput,
+                use_own_api: useOwnApiRequested,
             }),
         });
         const serverPacket = await networkCallResult.json().catch(() => ({}));

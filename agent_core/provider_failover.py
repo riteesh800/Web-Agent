@@ -1401,6 +1401,20 @@ def _build_openrouter_models(
     ]
 
 
+def _normalize_explicit_key_list(raw_val: Any) -> List[str]:
+    if raw_val is None:
+        return []
+    if isinstance(raw_val, (list, tuple, set)):
+        out: List[str] = []
+        for item in raw_val:
+            cleaned = str(item or "").strip()
+            if cleaned and cleaned not in out:
+                out.append(cleaned)
+        return out
+    cleaned = str(raw_val or "").strip()
+    return [cleaned] if cleaned else []
+
+
 def construct_agent_llm(
     on_status_change: Optional[Callable[[str], None]] = None,
     *,
@@ -1409,12 +1423,38 @@ def construct_agent_llm(
     task_goal: str = "",
     persist_history: bool = True,
     dynamic_context_hook: Optional[Callable[[], Optional[str]]] = None,
+    explicit_keys: Optional[Dict[str, Any]] = None,
+    strict_explicit_only: bool = False,
 ) -> Any:
-    gemini_credential = ConfigRegistry.lookup_secret("GOOGLE_API_KEY", "GEMINI_API_KEY")
-    groq_credential = ConfigRegistry.lookup_secret("GROQ_API_KEY")
-    openrouter_credential = ConfigRegistry.lookup_secret("OPENROUTER_API_KEY")
-    openai_credential = ConfigRegistry.lookup_secret("OPENAI_API_KEY")
-    claude_credential = ConfigRegistry.lookup_secret("ANTHROPIC_API_KEY")
+    if strict_explicit_only:
+        key_map = explicit_keys if isinstance(explicit_keys, dict) else {}
+        gemini_keys = _normalize_explicit_key_list(key_map.get("gemini"))
+        groq_keys = _normalize_explicit_key_list(key_map.get("groq"))
+        openrouter_keys = _normalize_explicit_key_list(key_map.get("openrouter"))
+        openai_keys = _normalize_explicit_key_list(key_map.get("openai"))
+        claude_keys = _normalize_explicit_key_list(key_map.get("anthropic"))
+    else:
+        gemini_keys = _normalize_explicit_key_list(
+            (explicit_keys or {}).get("gemini") if isinstance(explicit_keys, dict) and explicit_keys.get("gemini")
+            else ConfigRegistry.lookup_secret("GOOGLE_API_KEY", "GEMINI_API_KEY")
+        )
+        groq_keys = _normalize_explicit_key_list(
+            (explicit_keys or {}).get("groq") if isinstance(explicit_keys, dict) and explicit_keys.get("groq")
+            else ConfigRegistry.lookup_secret("GROQ_API_KEY")
+        )
+        openrouter_keys = _normalize_explicit_key_list(
+            (explicit_keys or {}).get("openrouter") if isinstance(explicit_keys, dict) and explicit_keys.get("openrouter")
+            else ConfigRegistry.lookup_secret("OPENROUTER_API_KEY")
+        )
+        openai_keys = _normalize_explicit_key_list(
+            (explicit_keys or {}).get("openai") if isinstance(explicit_keys, dict) and explicit_keys.get("openai")
+            else ConfigRegistry.lookup_secret("OPENAI_API_KEY")
+        )
+        claude_keys = _normalize_explicit_key_list(
+            (explicit_keys or {}).get("anthropic") if isinstance(explicit_keys, dict) and explicit_keys.get("anthropic")
+            else ConfigRegistry.lookup_secret("ANTHROPIC_API_KEY")
+        )
+
     from core_config.environment_loader import is_serverless_environment
     serverless = is_serverless_environment()
     default_latency = 12.0 if serverless else 28.0
@@ -1424,64 +1464,70 @@ def construct_agent_llm(
 
     slots: List[ProviderSlot] = []
 
-    if gemini_credential:
+    if gemini_keys:
         preferred_gemini = ConfigRegistry.lookup_secret("GEMINI_AGENT_MODEL") or DEFAULT_GEMINI_MODEL
         gemini_candidates = list(dict.fromkeys([preferred_gemini, *DEFAULT_GEMINI_FALLBACK_MODELS]))
-        gemini_models = _build_gemini_models(
-            gemini_credential,
-            max_retries=0,
-            candidate_names=gemini_candidates,
-        )
-        slots.append(
-            ProviderSlot(
-                provider_id="gemini",
-                model=gemini_models[0][1],
-                model_name=gemini_models[0][0],
-                label="Google Gemini",
-                timeout_s=latency_limit,
-                max_context_chars=220_000,
-                supports_images=True,
-                fallback_models=gemini_models,
+        for idx, gemini_credential in enumerate(gemini_keys, start=1):
+            gemini_models = _build_gemini_models(
+                gemini_credential,
+                max_retries=0,
+                candidate_names=gemini_candidates,
             )
-        )
+            label = "Google Gemini" if len(gemini_keys) == 1 else f"Google Gemini #{idx}"
+            slots.append(
+                ProviderSlot(
+                    provider_id="gemini",
+                    model=gemini_models[0][1],
+                    model_name=gemini_models[0][0],
+                    label=label,
+                    timeout_s=latency_limit,
+                    max_context_chars=220_000,
+                    supports_images=True,
+                    fallback_models=gemini_models,
+                )
+            )
 
-    if groq_credential:
+    if groq_keys:
         preferred_groq = ConfigRegistry.lookup_secret("GROQ_AGENT_MODEL") or DEFAULT_GROQ_MODEL
         groq_candidates = list(dict.fromkeys([preferred_groq, *DEFAULT_GROQ_MODELS]))
-        groq_models = _build_groq_models(
-            groq_credential,
-            timeout=latency_limit,
-            candidate_names=groq_candidates,
-        )
         groq_supports_images = "vision" in preferred_groq.lower() or "vl" in preferred_groq.lower()
-        slots.append(
-            ProviderSlot(
-                provider_id="groq",
-                model=groq_models[0][1],
-                model_name=groq_models[0][0],
-                label="Groq",
-                timeout_s=latency_limit,
-                max_context_chars=12_000,
-                supports_images=groq_supports_images,
-                fallback_models=groq_models,
+        for idx, groq_credential in enumerate(groq_keys, start=1):
+            groq_models = _build_groq_models(
+                groq_credential,
+                timeout=latency_limit,
+                candidate_names=groq_candidates,
             )
-        )
+            label = "Groq" if len(groq_keys) == 1 else f"Groq #{idx}"
+            slots.append(
+                ProviderSlot(
+                    provider_id="groq",
+                    model=groq_models[0][1],
+                    model_name=groq_models[0][0],
+                    label=label,
+                    timeout_s=latency_limit,
+                    max_context_chars=12_000,
+                    supports_images=groq_supports_images,
+                    fallback_models=groq_models,
+                )
+            )
 
-    if openrouter_credential:
+    if openrouter_keys:
         openrouter_timeout = max(latency_limit, 30.0)
-        or_models = _build_openrouter_models(openrouter_credential, timeout=openrouter_timeout)
-        slots.append(
-            ProviderSlot(
-                provider_id="openrouter",
-                model=or_models[0][1],
-                model_name=or_models[0][0],
-                label="OpenRouter",
-                timeout_s=openrouter_timeout,
-                max_context_chars=60_000,
-                supports_images=True,
-                fallback_models=or_models,
+        for idx, openrouter_credential in enumerate(openrouter_keys, start=1):
+            or_models = _build_openrouter_models(openrouter_credential, timeout=openrouter_timeout)
+            label = "OpenRouter" if len(openrouter_keys) == 1 else f"OpenRouter #{idx}"
+            slots.append(
+                ProviderSlot(
+                    provider_id="openrouter",
+                    model=or_models[0][1],
+                    model_name=or_models[0][0],
+                    label=label,
+                    timeout_s=openrouter_timeout,
+                    max_context_chars=60_000,
+                    supports_images=True,
+                    fallback_models=or_models,
+                )
             )
-        )
 
     if slots:
         return ResilientModelBridge(
@@ -1496,10 +1542,10 @@ def construct_agent_llm(
             dynamic_context_hook=dynamic_context_hook,
         )
 
-    if openai_credential:
-        return ChatOpenAI("gpt-4o", api_key=openai_credential)
-    if claude_credential:
-        return ChatAnthropic("claude-sonnet-4-6", api_key=claude_credential)
+    if openai_keys:
+        return ChatOpenAI("gpt-4o", api_key=openai_keys[0])
+    if claude_keys:
+        return ChatAnthropic("claude-sonnet-4-6", api_key=claude_keys[0])
 
     return None
 
@@ -1574,14 +1620,25 @@ async def execute_dialogue_query(
     past_conversation: list,
     context_brief: str = "",
     timeout_allowance: float = 12.0,
+    *,
+    explicit_keys: Optional[Dict[str, Any]] = None,
+    strict_explicit_only: bool = False,
 ) -> str:
-    openrouter_secret = ConfigRegistry.lookup_secret("OPENROUTER_API_KEY")
-    google_secret = ConfigRegistry.lookup_secret("GOOGLE_API_KEY", "GEMINI_API_KEY")
-    groq_secret = ConfigRegistry.lookup_secret("GROQ_API_KEY")
-    openai_secret = ConfigRegistry.lookup_secret("OPENAI_API_KEY")
-    anthropic_secret = ConfigRegistry.lookup_secret("ANTHROPIC_API_KEY")
+    if strict_explicit_only:
+        key_map = explicit_keys if isinstance(explicit_keys, dict) else {}
+        openrouter_keys = _normalize_explicit_key_list(key_map.get("openrouter"))
+        google_keys = _normalize_explicit_key_list(key_map.get("gemini"))
+        groq_keys = _normalize_explicit_key_list(key_map.get("groq"))
+        openai_keys = _normalize_explicit_key_list(key_map.get("openai"))
+        anthropic_keys = _normalize_explicit_key_list(key_map.get("anthropic"))
+    else:
+        openrouter_keys = _normalize_explicit_key_list(ConfigRegistry.lookup_secret("OPENROUTER_API_KEY"))
+        google_keys = _normalize_explicit_key_list(ConfigRegistry.lookup_secret("GOOGLE_API_KEY", "GEMINI_API_KEY"))
+        groq_keys = _normalize_explicit_key_list(ConfigRegistry.lookup_secret("GROQ_API_KEY"))
+        openai_keys = _normalize_explicit_key_list(ConfigRegistry.lookup_secret("OPENAI_API_KEY"))
+        anthropic_keys = _normalize_explicit_key_list(ConfigRegistry.lookup_secret("ANTHROPIC_API_KEY"))
 
-    if not any((openrouter_secret, google_secret, groq_secret, openai_secret, anthropic_secret)):
+    if not any((openrouter_keys, google_keys, groq_keys, openai_keys, anthropic_keys)):
         raise ValueError("No valid AI credentials located in configuration.")
 
     clean_history = [
@@ -1607,12 +1664,12 @@ async def execute_dialogue_query(
         inbound_context.append({"role": "user", "content": prompt_query})
         return inbound_context
 
-    def _invoke_openrouter() -> str:
+    def _invoke_openrouter(secret: str) -> str:
         import openai
 
         remote_client = openai.OpenAI(
             base_url="https://openrouter.ai/api/v1",
-            api_key=openrouter_secret,
+            api_key=secret,
             timeout=effective_timeout,
             default_headers={"HTTP-Referer": "http://localhost:5000", "X-Title": "Web Agent"},
         )
@@ -1675,10 +1732,10 @@ async def execute_dialogue_query(
             turns.append(("user", prompt_query))
         return turns
 
-    def _invoke_gemini() -> str:
+    def _invoke_gemini(secret: str) -> str:
         from google import genai
 
-        remote_client = genai.Client(api_key=google_secret)
+        remote_client = genai.Client(api_key=secret)
         inbound_context = [
             {"role": role, "parts": [{"text": text}]}
             for role, text in _build_alternating_turns("model", include_brief=True)
@@ -1696,12 +1753,12 @@ async def execute_dialogue_query(
             raise gemini_fault
         raise RuntimeError("Gemini model generation failed")
 
-    def _invoke_groq() -> str:
+    def _invoke_groq(secret: str) -> str:
         import openai
 
         remote_client = openai.OpenAI(
             base_url="https://api.groq.com/openai/v1",
-            api_key=groq_secret,
+            api_key=secret,
             timeout=effective_timeout,
         )
         inbound_context = _build_openai_messages()
@@ -1722,10 +1779,10 @@ async def execute_dialogue_query(
             raise groq_fault
         raise RuntimeError("Groq model generation failed")
 
-    def _invoke_openai() -> str:
+    def _invoke_openai(secret: str) -> str:
         import openai
 
-        remote_client = openai.OpenAI(api_key=openai_secret, timeout=effective_timeout)
+        remote_client = openai.OpenAI(api_key=secret, timeout=effective_timeout)
         inbound_context = _build_openai_messages()
         response = remote_client.chat.completions.create(
             model="gpt-4o",
@@ -1738,10 +1795,10 @@ async def execute_dialogue_query(
             return content.strip()
         raise RuntimeError("OpenAI returned empty payload")
 
-    def _invoke_anthropic() -> str:
+    def _invoke_anthropic(secret: str) -> str:
         import anthropic
 
-        remote_client = anthropic.Anthropic(api_key=anthropic_secret, timeout=effective_timeout)
+        remote_client = anthropic.Anthropic(api_key=secret, timeout=effective_timeout)
         system_prompt = (
             "You are an AI research consultant. The user performed automated web research.\n"
             f"RESEARCH BRIEF:\n{context_brief}\n\n"
@@ -1768,21 +1825,30 @@ async def execute_dialogue_query(
         raise RuntimeError("Anthropic returned empty payload")
 
     provider_errors: List[str] = []
-    runners = [
-        ("OpenRouter", openrouter_secret, _invoke_openrouter),
-        ("Google Gemini", google_secret, _invoke_gemini),
-        ("Groq", groq_secret, _invoke_groq),
-        ("OpenAI", openai_secret, _invoke_openai),
-        ("Anthropic", anthropic_secret, _invoke_anthropic),
-    ]
-    for label, secret, fn in runners:
-        if not secret:
-            continue
-        try:
-            return await asyncio.wait_for(asyncio.to_thread(fn), timeout=effective_timeout)
-        except Exception as fault:
-            failover_logger.warning(f"{label} routing failed: {fault}")
-            provider_errors.append(f"{label}: {fault}")
+    if strict_explicit_only:
+        runners = [
+            ("Google Gemini", google_keys, _invoke_gemini),
+            ("Groq", groq_keys, _invoke_groq),
+            ("OpenRouter", openrouter_keys, _invoke_openrouter),
+            ("OpenAI", openai_keys, _invoke_openai),
+            ("Anthropic", anthropic_keys, _invoke_anthropic),
+        ]
+    else:
+        runners = [
+            ("OpenRouter", openrouter_keys, _invoke_openrouter),
+            ("Google Gemini", google_keys, _invoke_gemini),
+            ("Groq", groq_keys, _invoke_groq),
+            ("OpenAI", openai_keys, _invoke_openai),
+            ("Anthropic", anthropic_keys, _invoke_anthropic),
+        ]
+
+    for label, secret_list, fn in runners:
+        for secret in secret_list:
+            try:
+                return await asyncio.wait_for(asyncio.to_thread(fn, secret), timeout=effective_timeout)
+            except Exception as fault:
+                failover_logger.warning(f"{label} routing failed: {fault}")
+                provider_errors.append(f"{label}: {fault}")
 
     raise RuntimeError(
         "All configured AI providers were unreachable or returned errors:\n" + "\n".join(provider_errors)

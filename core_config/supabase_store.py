@@ -486,3 +486,132 @@ class SupabaseStore:
             "attached_documents",
             params={"slot_key": f"eq.{clean_slot}"},
         )
+
+    # ------------------------------------------------------------------
+    # Per-User Isolated Personal API Keys & Settings
+    # ------------------------------------------------------------------
+    @classmethod
+    def list_user_api_keys(cls, *, user_id: str) -> List[Dict[str, Any]]:
+        clean_uid = (user_id or "").strip()
+        if not clean_uid:
+            return []
+        rows = cls._request(
+            "GET",
+            "user_api_keys",
+            params={
+                "select": "id,user_id,provider,key_hash,encrypted_key,masked_key,created_at",
+                "user_id": f"eq.{clean_uid}",
+                "order": "id.asc",
+            },
+        )
+        return rows if isinstance(rows, list) else []
+
+    @classmethod
+    def add_user_api_key(
+        cls,
+        *,
+        user_id: str,
+        provider: str,
+        key_hash: str,
+        encrypted_key: str,
+        masked_key: str,
+    ) -> Tuple[Optional[Dict[str, Any]], bool]:
+        clean_uid = (user_id or "").strip()
+        if not clean_uid:
+            raise ValueError("User ID is required.")
+        existing = cls._request(
+            "GET",
+            "user_api_keys",
+            params={
+                "select": "id,user_id,provider,key_hash,masked_key,created_at",
+                "user_id": f"eq.{clean_uid}",
+                "provider": f"eq.{provider}",
+                "key_hash": f"eq.{key_hash}",
+                "limit": "1",
+            },
+        )
+        if isinstance(existing, list) and existing:
+            return existing[0], True
+
+        rows = cls._request(
+            "POST",
+            "user_api_keys",
+            json_body={
+                "user_id": clean_uid,
+                "provider": provider,
+                "key_hash": key_hash,
+                "encrypted_key": encrypted_key,
+                "masked_key": masked_key,
+            },
+            prefer="return=representation",
+        )
+        if isinstance(rows, list) and rows:
+            return rows[0], False
+        return None, False
+
+    @classmethod
+    def get_user_api_key_by_id(cls, *, user_id: str, key_id: int) -> Optional[Dict[str, Any]]:
+        clean_uid = (user_id or "").strip()
+        if not clean_uid:
+            return None
+        rows = cls._request(
+            "GET",
+            "user_api_keys",
+            params={
+                "select": "id,user_id,provider,encrypted_key,masked_key,created_at",
+                "id": f"eq.{int(key_id)}",
+                "user_id": f"eq.{clean_uid}",
+                "limit": "1",
+            },
+        )
+        if isinstance(rows, list) and rows:
+            return rows[0]
+        return None
+
+    @classmethod
+    def delete_user_api_key(cls, *, user_id: str, key_id: int) -> bool:
+        clean_uid = (user_id or "").strip()
+        if not clean_uid:
+            return False
+        deleted_rows = cls._request(
+            "DELETE",
+            "user_api_keys",
+            params={"id": f"eq.{int(key_id)}", "user_id": f"eq.{clean_uid}"},
+            prefer="return=representation",
+        )
+        return isinstance(deleted_rows, list) and len(deleted_rows) > 0
+
+    @classmethod
+    def get_user_api_setting(cls, *, user_id: str) -> bool:
+        clean_uid = (user_id or "").strip()
+        if not clean_uid:
+            return False
+        rows = cls._request(
+            "GET",
+            "user_api_settings",
+            params={
+                "select": "user_id,use_own_api",
+                "user_id": f"eq.{clean_uid}",
+                "limit": "1",
+            },
+        )
+        if isinstance(rows, list) and rows:
+            return bool(rows[0].get("use_own_api"))
+        return False
+
+    @classmethod
+    def set_user_api_setting(cls, *, user_id: str, use_own_api: bool) -> bool:
+        clean_uid = (user_id or "").strip()
+        if not clean_uid:
+            raise ValueError("User ID is required.")
+        cls._request(
+            "POST",
+            "user_api_settings",
+            params={"on_conflict": "user_id"},
+            json_body={
+                "user_id": clean_uid,
+                "use_own_api": bool(use_own_api),
+            },
+            prefer="resolution=merge-duplicates,return=minimal",
+        )
+        return bool(use_own_api)
