@@ -2250,6 +2250,21 @@ textarea:focus {
     border-color: rgba(248, 113, 113, 0.45);
 }
 
+html.unsupported-browser-boot .app-shell > .topbar,
+html.unsupported-browser-boot .app-shell > .app-layout {
+    visibility: hidden;
+    pointer-events: none;
+}
+
+html.unsupported-browser-boot #unsupportedBrowserModal {
+    display: block !important;
+}
+
+html.unsupported-browser-boot #unsupportedBrowserModal .api-modal-backdrop {
+    background: var(--bg-canvas);
+    backdrop-filter: none;
+}
+
 .modal-badge-danger {
     background: rgba(239, 68, 68, 0.14);
     border-color: rgba(239, 68, 68, 0.35);

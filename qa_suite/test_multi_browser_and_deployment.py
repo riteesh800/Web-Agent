@@ -473,6 +473,10 @@ vm.runInNewContext(source, sandbox);
     assert.strictEqual(sandbox.detectClientBrowserSync('Mozilla/5.0 Chrome/145.0.0.0 Safari/537.36 Edg/145.0.0.0').id, 'edge');
     assert.strictEqual(sandbox.detectClientBrowserSync('Mozilla/5.0 (Windows NT 10.0; rv:136.0) Gecko/20100101 Firefox/136.0').id, 'firefox');
     assert.strictEqual(sandbox.detectClientBrowserSync('Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15').id, 'safari');
+    assert.strictEqual(sandbox.detectClientBrowserSync('Mozilla/5.0 Chrome/145.0.0.0 Safari/537.36 OPR/112.0.0.0').supported, false);
+    assert.strictEqual(sandbox.detectClientBrowserSync('Mozilla/5.0 Chrome/145.0.0.0 Safari/537.36 Vivaldi/6.9').supported, false);
+    assert.strictEqual(sandbox.detectClientBrowserSync('Mozilla/5.0 Chrome/145.0.0.0 Safari/537.36 DuckDuckGo/7').supported, false);
+    assert.strictEqual(sandbox.detectClientBrowserSync('Mozilla/5.0 Chrome/145.0.0.0 Whale/3.26 Safari/537.36').supported, false);
     assert.strictEqual(sandbox.detectClientBrowserSync('Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/25.0 Chrome/121.0.0.0 Mobile Safari/537.36').id, 'samsung');
     assert.strictEqual(sandbox.detectClientBrowserSync('Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36').supported, false);
 
@@ -509,6 +513,7 @@ vm.runInNewContext(source, sandbox);
     await sandbox.detectClientBrowserAsync();
     assert.strictEqual(elements.unsupportedBrowserBanner.style.display, 'flex');
     assert.strictEqual(elements.unsupportedBrowserModal.style.display, 'block');
+    assert.strictEqual(elements.unsupportedModalTitle.textContent, 'Switch to Chrome, Edge, or Brave');
     assert.ok(elements.unsupportedBrowserMessage.innerHTML.includes('Mozilla Firefox'));
     assert.ok(elements.unsupportedModalMessage.innerHTML.includes('Mozilla Firefox'));
     assert.strictEqual(elements.startExecutionButton.disabled, true);
@@ -563,6 +568,58 @@ vm.runInNewContext(source, sandbox);
         proc = subprocess.run([node_bin, "-e", node_harness, script_path], capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, f"Frontend multi-browser verification failed:\n{proc.stdout}\n{proc.stderr}")
         self.assertIn("FRONTEND_MULTI_BROWSER_OK", proc.stdout)
+
+    def test_prepaint_boot_script_blocks_only_unsupported_browsers(self):
+        node_bin = shutil.which("node")
+        if not node_bin:
+            self.skipTest("Node.js not available")
+
+        index_html = (Path(suite_directory) / "frontend" / "index.html").read_text(encoding="utf-8")
+        import re
+        match = re.search(r"<title>.*?</title>\s*<script>(.*?)</script>", index_html, flags=re.DOTALL)
+        self.assertIsNotNone(match, "Pre-paint browser detection script missing in <head>")
+        boot_script = match.group(1)
+
+        node_check = r"""
+const assert = require('assert');
+const vm = require('vm');
+const bootScript = process.argv[1];
+
+function runBoot(ua, uad, maxTouchPoints = 0) {
+    const classes = new Set();
+    const ctx = {
+        navigator: { userAgent: ua, userAgentData: uad, maxTouchPoints },
+        document: {
+            documentElement: {
+                classList: {
+                    add(c) { classes.add(c); },
+                    remove(c) { classes.delete(c); },
+                },
+            },
+        },
+        Number, Boolean, String, Array,
+    };
+    vm.runInNewContext(bootScript, ctx);
+    return classes.has('unsupported-browser-boot');
+}
+
+// Supported desktop browsers must NOT trigger unsupported-browser-boot popup
+assert.strictEqual(runBoot('Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/145.0.0.0 Safari/537.36'), false);
+assert.strictEqual(runBoot('Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/145.0.0.0 Safari/537.36 Edg/145.0.0.0'), false);
+assert.strictEqual(runBoot('Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/145.0.0.0 Safari/537.36', { brands: [{ brand: 'Brave' }], mobile: false }), false);
+
+// Unsupported desktop and mobile browsers MUST trigger unsupported-browser-boot immediately
+assert.strictEqual(runBoot('Mozilla/5.0 (Windows NT 10.0; rv:136.0) Gecko/20100101 Firefox/136.0'), true);
+assert.strictEqual(runBoot('Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 Version/17.0 Safari/605.1.15'), true);
+assert.strictEqual(runBoot('Mozilla/5.0 Chrome/145.0.0.0 Safari/537.36 OPR/112.0.0.0'), true);
+assert.strictEqual(runBoot('Mozilla/5.0 Chrome/145.0.0.0 Safari/537.36 Vivaldi/6.9'), true);
+assert.strictEqual(runBoot('Mozilla/5.0 (Linux; Android 14) Chrome/145.0.0.0 Mobile Safari/537.36'), true);
+assert.strictEqual(runBoot('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/145.0.0.0 Safari/537.36', null, 5), true);
+console.log('BOOT_GATE_OK');
+"""
+        proc = subprocess.run([node_bin, "-e", node_check, boot_script], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, f"Pre-paint boot gate failed:\n{proc.stdout}\n{proc.stderr}")
+        self.assertIn("BOOT_GATE_OK", proc.stdout)
 
     def test_serverless_cloud_live_view_and_control_signals(self):
         captured = []

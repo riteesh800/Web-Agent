@@ -82,26 +82,39 @@ function detectClientBrowserSync(userAgentOverride) {
     const brands = (hasNavigator && navigator.userAgentData && Array.isArray(navigator.userAgentData.brands))
         ? navigator.userAgentData.brands.map((b) => String(b.brand || '').toLowerCase())
         : [];
-    const isMobile = /android|iphone|ipad|ipod|mobile|iemobile|blackberry|opera mini/i.test(ua)
-        || Boolean(hasNavigator && navigator.userAgentData && navigator.userAgentData.mobile);
+    const isMobile = /android|iphone|ipad|ipod|mobile|iemobile|blackberry|opera mini|crios|fxios|edgios|tablet/i.test(ua)
+        || Boolean(hasNavigator && navigator.userAgentData && navigator.userAgentData.mobile)
+        || Boolean(hasNavigator && /macintosh/i.test(ua) && Number(navigator.maxTouchPoints || 0) > 1);
 
-    if (/samsungbrowser\//i.test(ua)) {
+    if (/samsungbrowser\//i.test(ua) || brands.some((b) => b.includes('samsung'))) {
         return { id: 'samsung', name: 'Samsung Internet', shortName: 'Samsung', inspectUrl: '', supported: false, isMobile: true, isTestSandbox: false };
-    }
-    if (/edg(?:a|ios|e)?\//i.test(ua) || brands.some((b) => b.includes('microsoft edge'))) {
-        return { ...SUPPORTED_BROWSER_META.edge, supported: !isMobile, isMobile, isTestSandbox: false };
     }
     if (/opr\/|opera\//i.test(ua) || brands.some((b) => b.includes('opera'))) {
         return { id: 'opera', name: 'Opera', shortName: 'Opera', inspectUrl: '', supported: false, isMobile, isTestSandbox: false };
     }
-    if (/vivaldi\//i.test(ua)) {
+    if (/vivaldi\//i.test(ua) || brands.some((b) => b.includes('vivaldi'))) {
         return { id: 'vivaldi', name: 'Vivaldi', shortName: 'Vivaldi', inspectUrl: '', supported: false, isMobile, isTestSandbox: false };
     }
     if (/firefox\/|fxios\//i.test(ua)) {
         return { id: 'firefox', name: 'Mozilla Firefox', shortName: 'Firefox', inspectUrl: '', supported: false, isMobile, isTestSandbox: false };
     }
-    if (/yabrowser\/|ucbrowser\//i.test(ua)) {
+    if (/duckduckgo\//i.test(ua) || brands.some((b) => b.includes('duckduckgo'))) {
+        return { id: 'duckduckgo', name: 'DuckDuckGo', shortName: 'DuckDuckGo', inspectUrl: '', supported: false, isMobile, isTestSandbox: false };
+    }
+    if (/whale\//i.test(ua) || brands.some((b) => b.includes('whale'))) {
+        return { id: 'whale', name: 'Naver Whale', shortName: 'Whale', inspectUrl: '', supported: false, isMobile, isTestSandbox: false };
+    }
+    if (
+        /yabrowser\/|ucbrowser\/|silk\/|qqbrowser\/|baidubrowser\/|miuibrowser\/|huaweibrowser\/|heytapbrowser\//i.test(ua)
+        || brands.some((b) => /yandex|ucbrowser|qqbrowser|baidu|miui|huawei/.test(b))
+    ) {
         return { id: 'other', name: 'this browser', shortName: 'Other', inspectUrl: '', supported: false, isMobile, isTestSandbox: false };
+    }
+    if (/edg(?:a|ios|e)?\//i.test(ua) || brands.some((b) => b.includes('microsoft edge'))) {
+        return { ...SUPPORTED_BROWSER_META.edge, supported: !isMobile, isMobile, isTestSandbox: false };
+    }
+    if (brands.some((b) => b.includes('brave'))) {
+        return { ...SUPPORTED_BROWSER_META.brave, supported: !isMobile, isMobile, isTestSandbox: false };
     }
     if (
         /chrome\/|crios\//i.test(ua)
@@ -189,18 +202,21 @@ function openUnsupportedBrowserModal(browser) {
     const msg = document.getElementById('unsupportedModalMessage');
     if (!modal || unsupportedModalDismissed) return;
     if (title) {
-        title.textContent = `Switch to Edge or Chrome`;
+        title.textContent = 'Switch to Chrome, Edge, or Brave';
     }
     if (msg && browser) {
         msg.innerHTML = browser.isMobile
-            ? `Mobile browsers (<strong>${escapeHtml(browser.name)}</strong>) do not support automated browsing or extensions. Open this link in <strong>Microsoft Edge</strong>, <strong>Google Chrome</strong>, or <strong>Brave</strong> on desktop.`
-            : `<strong>${escapeHtml(browser.name)}</strong> is not supported. To use automated real-tab browsing, the extension, and full features, please switch to <strong>Microsoft Edge</strong>, <strong>Google Chrome</strong>, or <strong>Brave</strong>.`;
+            ? `<strong>${escapeHtml(browser.name)}</strong> (mobile) is not supported. Open in <strong>Google Chrome</strong>, <strong>Microsoft Edge</strong>, or <strong>Brave</strong> on desktop.`
+            : `<strong>${escapeHtml(browser.name)}</strong> is not supported. Switch to <strong>Google Chrome</strong>, <strong>Microsoft Edge</strong>, or <strong>Brave</strong>.`;
     }
     modal.style.display = 'block';
 }
 
 function closeUnsupportedBrowserModal() {
     unsupportedModalDismissed = true;
+    if (typeof document !== 'undefined' && document.documentElement && document.documentElement.classList) {
+        document.documentElement.classList.remove('unsupported-browser-boot');
+    }
     const modal = document.getElementById('unsupportedBrowserModal');
     if (modal) modal.style.display = 'none';
 }
@@ -217,12 +233,12 @@ async function copyCurrentSiteUrl() {
     const copied = await copyTextToClipboard(url);
     const btn = document.getElementById('btnCopySiteForBrowser');
     if (btn) {
-        btn.innerHTML = `<span>${copied ? 'Copied! Paste in Chrome / Edge' : 'Copy Link Failed'}</span>`;
+        btn.innerHTML = `<span>${copied ? 'Copied! Open in Chrome / Edge / Brave' : 'Copy Failed'}</span>`;
         setTimeout(() => {
-            btn.innerHTML = '<span>Copy Page Link</span>';
+            btn.innerHTML = '<span>Copy Link</span>';
         }, 3000);
     }
-    showUiToast(copied ? 'Link copied — open it in Chrome, Edge, or Brave.' : 'Copy failed — copy the URL from the address bar.', copied ? 'success' : 'warn');
+    showUiToast(copied ? 'Link copied — open in Chrome, Edge, or Brave.' : 'Copy failed — copy the URL from the address bar.', copied ? 'success' : 'warn');
 }
 
 function setPermBadgeState(badgeId, state, labelText) {
@@ -318,7 +334,7 @@ function onModalExtensionDownloadClicked() {
     const feedback = document.getElementById('cloudPermsFeedbackBox');
     if (feedback) {
         feedback.className = 'api-feedback-msg api-feedback-success';
-        feedback.textContent = `Downloading web-agent-extension.zip! Unzip it, open ${extPageUrl}, enable Developer mode, click "Load unpacked", select the folder, then refresh this tab.`;
+        feedback.textContent = `Unzip download → open ${extPageUrl} → turn ON Developer mode → Load unpacked → select unzipped folder → refresh this tab.`;
         feedback.style.display = 'block';
     }
     firstOpenSetupAcknowledged = true;
@@ -738,8 +754,8 @@ async function requestCloudBrowserPermissions() {
         if (popupOk) {
             feedback.className = 'api-feedback-msg api-feedback-success';
             feedback.textContent = extensionConnected
-                ? 'Browser permissions granted! You can now run tasks in a real next tab.'
-                : 'Permissions allowed! Also download & load the extension above for Real Next-Tab Mode (or click Continue for fallback).';
+                ? 'Permissions granted! Ready for Real Next-Tab Mode.'
+                : 'Permissions allowed! Install the extension above for Real Next-Tab Mode, or click Continue.';
             feedback.style.display = 'block';
             firstOpenSetupAcknowledged = true;
             safeStorageSet('web_agent_setup_ext_v1', '1');
@@ -751,7 +767,7 @@ async function requestCloudBrowserPermissions() {
             }
         } else {
             feedback.className = 'api-feedback-msg api-feedback-error';
-            feedback.textContent = 'Pop-up was blocked. Click the pop-up blocked icon in your address bar, choose "Always allow pop-ups from this site", then click Allow Permissions again.';
+            feedback.textContent = 'Pop-up blocked — allow pop-ups in your address bar, then click Allow Permissions again.';
             feedback.style.display = 'block';
         }
     }
@@ -1154,6 +1170,9 @@ function applyClientBrowserUi() {
         return;
     }
 
+    if (typeof document !== 'undefined' && document.documentElement && document.documentElement.classList) {
+        document.documentElement.classList.remove('unsupported-browser-boot');
+    }
     const unsupportedModal = document.getElementById('unsupportedBrowserModal');
     if (unsupportedModal) unsupportedModal.style.display = 'none';
     if (unsupportedBanner) unsupportedBanner.style.display = 'none';
@@ -1207,10 +1226,10 @@ function applyClientBrowserUi() {
     if (cloudNote) {
         if (extensionConnected) {
             cloudNote.style.display = 'block';
-            cloudNote.textContent = 'Web Agent Extension connected. Tasks open your real browser tab directly next to this page using your own logins and Gemini → Groq → OpenRouter.';
+            cloudNote.textContent = 'Extension connected — tasks run in an adjacent tab with your logins.';
         } else {
             cloudNote.style.display = remoteHosted ? 'block' : 'none';
-            cloudNote.textContent = 'Install the one-time Browser Extension to run tasks in a real browser tab next to this page, or use Cloud Browser fallback when configured.';
+            cloudNote.textContent = 'Install Extension (.zip) once for real next-tab runs (or use Cloud fallback).';
         }
     }
     if (permsBtn) permsBtn.style.display = (remoteHosted && !extensionConnected && cloudBrowserAvailable) ? 'inline-flex' : 'none';
@@ -1757,19 +1776,19 @@ async function refreshOpenBrowserStatus() {
             if (instructions) instructions.style.display = 'none';
             if (cloudNote) {
                 cloudNote.style.display = 'block';
-                cloudNote.textContent = 'Cloud Browser is available, or click Download Extension (.zip) once so tasks open real tabs right beside this page.';
+                cloudNote.textContent = 'Cloud ready, or install Extension (.zip) once for real tabs beside this page.';
             }
             badge.className = 'open-browser-status-badge status-ready';
-            badge.textContent = 'Cloud Ready · Download Extension for Real Tabs';
+            badge.textContent = 'Cloud Ready · Install Extension for Real Tabs';
         } else {
             if (cloudNote) cloudNote.style.display = 'none';
             if (instructions) instructions.style.display = 'block';
             if (stepsList) {
                 stepsList.innerHTML = `
-                    <li>Click <strong>Download Extension (.zip)</strong> above and unzip it once</li>
-                    <li>Open <code>${escapeHtml(extPageUrl)}</code> and turn ON <strong>Developer mode</strong></li>
-                    <li>Click <strong>Load unpacked</strong> and select the unzipped folder</li>
-                    <li>Refresh this tab — every task will open a real tab right next to this page</li>
+                    <li>Click <strong>Download Extension (.zip)</strong> above &amp; unzip</li>
+                    <li>Open <code>${escapeHtml(extPageUrl)}</code> → turn ON <strong>Developer mode</strong></li>
+                    <li>Click <strong>Load unpacked</strong> → select unzipped folder</li>
+                    <li>Refresh this tab</li>
                 `;
             }
             badge.className = 'open-browser-status-badge status-warn';

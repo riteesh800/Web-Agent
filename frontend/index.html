@@ -4,11 +4,37 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Web Agent — Autonomous Browser &amp; AI Orchestrator</title>
+    <script>
+        (function () {
+            try {
+                var ua = String(navigator.userAgent || '');
+                var uad = navigator.userAgentData;
+                var brands = (uad && Array.isArray(uad.brands))
+                    ? uad.brands.map(function (b) { return String((b && b.brand) || '').toLowerCase(); })
+                    : [];
+                var isMobile = /android|iphone|ipad|ipod|mobile|iemobile|blackberry|opera mini|crios|fxios|edgios|tablet/i.test(ua)
+                    || Boolean(uad && uad.mobile)
+                    || (/macintosh/i.test(ua) && Number(navigator.maxTouchPoints || 0) > 1);
+                var isBlockedBrand = brands.some(function (b) {
+                    return /opera|vivaldi|yandex|duckduckgo|whale|samsung|ucbrowser|qqbrowser|baidu|miui|huawei/.test(b);
+                });
+                var isExplicitUnsupported = /samsungbrowser\/|opr\/|opera\/|vivaldi\/|firefox\/|fxios\/|yabrowser\/|ucbrowser\/|whale\/|duckduckgo\/|silk\/|qqbrowser\/|baidubrowser\/|miuibrowser\/|huaweibrowser\/|heytapbrowser\//i.test(ua)
+                    || isBlockedBrand;
+                var isEdge = /edg(?:a|ios|e)?\//i.test(ua) || brands.some(function (b) { return b.indexOf('microsoft edge') !== -1; });
+                var isBrave = brands.some(function (b) { return b.indexOf('brave') !== -1; });
+                var isChrome = /chrome\/|crios\//i.test(ua) || brands.some(function (b) { return b.indexOf('google chrome') !== -1 || b.indexOf('chromium') !== -1; });
+                var supported = !isMobile && !isExplicitUnsupported && (isEdge || isBrave || isChrome);
+                if (!supported) {
+                    document.documentElement.classList.add('unsupported-browser-boot');
+                }
+            } catch (_e) {}
+        })();
+    </script>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/static/styles/theme.css?v=12">
-    <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+    <link rel="stylesheet" href="/static/styles/theme.css?v=13">
+    <script defer src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
 </head>
 <body>
     <div class="app-shell">
@@ -159,8 +185,8 @@
                             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
                         </span>
                         <div>
-                            <span id="unsupportedModalTitle">Switch to Chrome or Edge</span>
-                            <span class="api-modal-subtitle">Unsupported Browser Detected</span>
+                            <span id="unsupportedModalTitle">Switch to Chrome, Edge, or Brave</span>
+                            <span class="api-modal-subtitle">Unsupported Browser</span>
                         </div>
                     </div>
                     <button type="button" class="api-modal-close" onclick="closeUnsupportedBrowserModal()" title="Close" aria-label="Close popup">
@@ -169,7 +195,7 @@
                 </div>
                 <div class="api-modal-body">
                     <p id="unsupportedModalMessage" class="modal-lead-copy">
-                        This browser is not supported for automated browsing. Please open this page in <strong>Google Chrome</strong>, <strong>Microsoft Edge</strong>, or <strong>Brave</strong> on desktop.
+                        This browser is not supported. Switch to <strong>Google Chrome</strong>, <strong>Microsoft Edge</strong>, or <strong>Brave</strong> on desktop.
                     </p>
                     <div class="supported-browser-chips">
                         <span class="browser-chip">Google Chrome</span>
@@ -178,10 +204,10 @@
                     </div>
                     <div class="api-actions-row">
                         <button type="button" id="btnCopySiteForBrowser" class="btn btn-set-api" onclick="copyCurrentSiteUrl()">
-                            <span>Copy Page Link</span>
+                            <span>Copy Link</span>
                         </button>
                         <button type="button" class="btn btn-test-api" onclick="dismissUnsupportedModalToChat()">
-                            <span>Use AI Chat Instead</span>
+                            <span>Use AI Chat</span>
                         </button>
                     </div>
                 </div>
@@ -198,8 +224,8 @@
                             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
                         </span>
                         <div>
-                            <span id="cloudPermsModalTitle">First-Time Browser Setup</span>
-                            <span class="api-modal-subtitle">One-time setup · Real Next-Tab Mode</span>
+                            <span id="cloudPermsModalTitle">First-Time Setup</span>
+                            <span class="api-modal-subtitle">1-Time · Real Next-Tab Mode</span>
                         </div>
                     </div>
                     <button type="button" class="api-modal-close" onclick="closeCloudPermissionsModal(true)" title="Close" aria-label="Close permissions popup">
@@ -209,16 +235,15 @@
                 <div class="api-modal-body">
                     <div id="modalExtensionCard" class="perm-item perm-item-extension">
                         <div class="perm-ext-header">
-                            <strong>1. Web Agent Extension (For Real Next-Tab Mode)</strong>
+                            <strong>1. Browser Extension</strong>
                             <span id="permExtBadge" class="perm-status-pill perm-pending">Download Once</span>
                         </div>
                         <p class="perm-ext-why">
-                            Browsers block any website from clicking or reading another site's tab (like Amazon or Gmail) for security.
-                            Installing our lightweight extension once lets Web Agent open a real working tab right next to this page using your own logins.
+                            Opens a real tab beside this page using your logins.
                         </p>
                         <div class="perm-ext-footer">
                             <span id="modalExtInstallSteps" class="perm-ext-steps">
-                                <strong>How:</strong> Download &amp; unzip → paste <code id="modalExtPageCode">edge://extensions</code> in a new tab → turn ON <strong>Developer mode</strong> → <strong>Load unpacked</strong> → select folder → refresh this tab.
+                                Download &amp; unzip → open <code id="modalExtPageCode">edge://extensions</code> → turn ON <strong>Developer mode</strong> → <strong>Load unpacked</strong> → select unzipped folder → refresh this tab.
                             </span>
                             <div style="display:flex; gap:6px; flex-wrap:wrap;">
                                 <button type="button" id="btnCopyModalExtUrl" class="btn btn-subtle" onclick="copyModalExtensionsUrl()" title="Copy extensions setup URL">Copy Setup URL</button>
@@ -227,27 +252,27 @@
                         </div>
                     </div>
                     <p class="modal-lead-copy">
-                        <strong>Also allow these browser permissions</strong> so every feature (tabs, alerts, and copy) works smoothly:
+                        <strong>Allow browser permissions:</strong>
                     </p>
                     <div class="perm-checklist">
                         <div class="perm-item">
                             <div class="perm-item-copy">
                                 <strong>2. Pop-ups &amp; Redirects</strong>
-                                <span>Opens live browser tabs. <em>How:</em> Click <strong>Allow Permissions</strong> below; if the address bar shows Pop-up blocked, choose <strong>Always allow</strong>.</span>
+                                <span>Live tabs &amp; Google sign-in. Click <strong>Allow Permissions</strong> (if blocked, allow in address bar).</span>
                             </div>
                             <span id="permPopupBadge" class="perm-status-pill perm-pending">Pending</span>
                         </div>
                         <div class="perm-item">
                             <div class="perm-item-copy">
                                 <strong>3. Notifications</strong>
-                                <span>Alerts you on CAPTCHA pauses or task completion. <em>How:</em> Click <strong>Allow Permissions</strong> below, then click <strong>Allow</strong> in the top-left browser prompt.</span>
+                                <span>CAPTCHA &amp; task alerts. Click <strong>Allow</strong> when prompted.</span>
                             </div>
                             <span id="permNotifyBadge" class="perm-status-pill perm-pending">Pending</span>
                         </div>
                         <div class="perm-item">
                             <div class="perm-item-copy">
                                 <strong>4. Clipboard</strong>
-                                <span>Enables 1-click Copy for answers and setup links. <em>How:</em> Granted automatically or click <strong>Allow</strong> when copying results.</span>
+                                <span>1-click Copy. Allow if prompted.</span>
                             </div>
                             <span id="permClipboardBadge" class="perm-status-pill perm-pending">Pending</span>
                         </div>
@@ -370,7 +395,7 @@
 
                         <input type="file" id="documentFileInput" accept=".txt,.md" style="display:none;" onchange="handleDocumentFileSelected(event)" onclick="event.stopPropagation()">
                         <div id="documentAuthLockBox" class="doc-auth-lock-box" style="display:none;">
-                            <p class="doc-auth-lock-msg">Sign in to attach <strong>.txt</strong> / <strong>.md</strong> files. Uploaded files delete permanently right after each query.</p>
+                            <p class="doc-auth-lock-msg">Sign in to attach <strong>.txt</strong> / <strong>.md</strong> files (auto-deleted after each query).</p>
                             <button type="button" id="btnDocAuthSignIn" class="btn btn-edge-setup" onclick="openAuthModal('login')">Sign In to Upload</button>
                         </div>
                         <div id="documentDropZone" class="doc-dropzone" onclick="triggerDocumentPicker()" tabindex="0" role="button" aria-label="Upload .txt or .md document">
@@ -500,7 +525,7 @@
                                 </div>
 
                                 <p id="cloudReadyNote" class="cloud-ready-note" style="display:none;">
-                                    Runs completely in the cloud with zero local setup. Your task opens live in a new tab right in front of you.
+                                    Runs in the cloud, or install the extension once for real next-tab browsing.
                                 </p>
 
                                 <div id="openBrowserInstructions" class="open-browser-notice-text">
@@ -681,6 +706,6 @@
     </div>
 
     <div id="toastContainer" class="toast-container" aria-live="polite"></div>
-    <script src="/static/scripts/orchestrator_ui.js?v=15"></script>
+    <script src="/static/scripts/orchestrator_ui.js?v=16"></script>
 </body>
 </html>
