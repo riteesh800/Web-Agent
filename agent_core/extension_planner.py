@@ -82,9 +82,9 @@ ALLOWED ACTIONS:
 SPEED & BATCHING RULES:
 - On blank/internal pages ("about:blank"), immediately navigate to the target site's root URL.
 - If a site shows an error page ("Something went wrong", 404, blocked page), navigate back to the root homepage and use the site's native search bar.
-- For multi-field forms whose inputs are all visible, batch up to 4 "type" / "select" actions together in ONE step, ending on submit or leaving final submit for verification if sensitive.
+- For multi-field forms or filter sequences whose inputs/controls are all visible, batch consecutive "type" / "select" / "click" actions (up to 6-8 actions) in ONE step, ending on submit/search or stopping before final pay/checkout.
 - Never batch anything after "navigate", "new_tab", "switch_tab", "pause_*", or "finish".
-- Keep "result" concise, factual Markdown grounded strictly in observed DOM/page text.
+- Keep "thought" brief (under 12 words) and "result" concise, factual Markdown grounded strictly in observed DOM/page text.
 """.strip()
 
 
@@ -230,7 +230,7 @@ def _normalize_actions(raw_actions: Any, parsed: Optional[Dict[str, Any]] = None
             continue
 
         normalized.append(clean_item)
-        if action_type in terminal_or_nav or len(normalized) >= 5:
+        if action_type in terminal_or_nav or len(normalized) >= 8:
             break
 
     return normalized
@@ -625,7 +625,7 @@ async def plan_extension_step(
         req_params = ModelRequestParameters(output_mode="text", allow_text_output=True)
         model_response = await bridge.request(
             messages,
-            ModelSettings(temperature=0.1, max_tokens=2048),
+            ModelSettings(temperature=0.1, max_tokens=1024, thinking="minimal"),
             req_params,
         )
         raw_text = _extract_response_text(model_response)
@@ -649,7 +649,7 @@ async def plan_extension_step(
         if hasattr(bridge, "request"):
             model_response = await bridge.request(
                 messages,
-                ModelSettings(temperature=0.1, max_tokens=2048),
+                ModelSettings(temperature=0.1, max_tokens=1024),
                 req_params,
             )
             raw_text = _extract_response_text(model_response)

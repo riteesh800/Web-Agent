@@ -37,6 +37,7 @@ def execute_all_verifications():
         TestFrontendAuthAndIsolationUI,
         TestUserOwnApiKeysAndIsolation,
     )
+    from qa_suite.test_speed_optimizations import TestSpeedOptimizations
 
     suite_collector.addTests(loader_engine.loadTestsFromTestCase(TestSettingsValidation))
     suite_collector.addTests(loader_engine.loadTestsFromTestCase(TestFaultDetection))
@@ -58,6 +59,7 @@ def execute_all_verifications():
     suite_collector.addTests(loader_engine.loadTestsFromTestCase(TestIsolationAnonymousEphemeralDocAndTop10))
     suite_collector.addTests(loader_engine.loadTestsFromTestCase(TestFrontendAuthAndIsolationUI))
     suite_collector.addTests(loader_engine.loadTestsFromTestCase(TestUserOwnApiKeysAndIsolation))
+    suite_collector.addTests(loader_engine.loadTestsFromTestCase(TestSpeedOptimizations))
 
     runner_engine = unittest.TextTestRunner(verbosity=2)
     suite_summary = runner_engine.run(suite_collector)

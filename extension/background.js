@@ -160,10 +160,10 @@ async function waitForTabReady(run, tabId, timeoutMs = 10000) {
     const tab = await getTabSafe(tabId);
     if (!tab) return false;
     if (tab.status === 'complete') {
-      await sleep(250, run.abortController.signal);
+      await sleep(50, run.abortController.signal);
       return true;
     }
-    await sleep(180, run.abortController.signal);
+    await sleep(75, run.abortController.signal);
   }
   return true;
 }
@@ -241,14 +241,13 @@ async function ensureInspectorInjected(tabId) {
 }
 
 async function callInspector(tabId, methodName, args = []) {
-  await ensureInspectorInjected(tabId);
-  const results = await withTimeout(
+  const invoke = async () => withTimeout(
     chrome.scripting.executeScript({
       target: { tabId, allFrames: false },
       func: (fnName, fnArgs) => {
         const api = window.__webAgentExt;
         if (!api || typeof api[fnName] !== 'function') {
-          return { ok: false, reason: 'inspector_missing' };
+          return { __missingInspector: true };
         }
         return api[fnName](...(fnArgs || []));
       },
@@ -257,8 +256,18 @@ async function callInspector(tabId, methodName, args = []) {
     5000,
     `inspector.${methodName}`
   );
-  if (!Array.isArray(results) || results.length === 0) return null;
-  return results[0] ? results[0].result : null;
+
+  let results = await invoke();
+  let first = Array.isArray(results) && results.length > 0 && results[0] ? results[0].result : null;
+  if (first && first.__missingInspector) {
+    await ensureInspectorInjected(tabId);
+    results = await invoke();
+    first = Array.isArray(results) && results.length > 0 && results[0] ? results[0].result : null;
+    if (first && first.__missingInspector) {
+      return { ok: false, reason: 'inspector_missing' };
+    }
+  }
+  return first;
 }
 
 async function captureTabState(run, tabId) {
@@ -305,7 +314,7 @@ async function captureTabState(run, tabId) {
         run,
         tabId,
         'Page.captureScreenshot',
-        { format: 'jpeg', quality: 50 },
+        { format: 'jpeg', quality: 38 },
         2800
       );
       if (shot && shot.data && shot.data.length <= 950000) {
@@ -316,7 +325,7 @@ async function captureTabState(run, tabId) {
         const freshTab = await getTabSafe(tabId);
         if (freshTab && freshTab.active) {
           const dataUrl = await withTimeout(
-            chrome.tabs.captureVisibleTab(freshTab.windowId, { format: 'jpeg', quality: 45 }),
+            chrome.tabs.captureVisibleTab(freshTab.windowId, { format: 'jpeg', quality: 38 }),
             2000,
             'captureVisibleTab'
           );
@@ -375,26 +384,32 @@ async function dispatchKeyViaCdp(run, tabId, keyName) {
 }
 
 async function clickCoordsViaCdp(run, tabId, x, y) {
-  await sendCdpCommand(run, tabId, 'Input.dispatchMouseEvent', {
-    type: 'mouseMoved',
-    x,
-    y,
-    button: 'none',
-  }, 4000);
-  await sendCdpCommand(run, tabId, 'Input.dispatchMouseEvent', {
-    type: 'mousePressed',
-    x,
-    y,
-    button: 'left',
-    clickCount: 1,
-  }, 4000);
-  await sendCdpCommand(run, tabId, 'Input.dispatchMouseEvent', {
-    type: 'mouseReleased',
-    x,
-    y,
-    button: 'left',
-    clickCount: 1,
-  }, 4000);
+  const attached = await ensureDebuggerAttached(run, tabId);
+  if (!attached) {
+    throw new Error('Debugger not attached');
+  }
+  await Promise.all([
+    sendCdpCommand(run, tabId, 'Input.dispatchMouseEvent', {
+      type: 'mouseMoved',
+      x,
+      y,
+      button: 'none',
+    }, 4000),
+    sendCdpCommand(run, tabId, 'Input.dispatchMouseEvent', {
+      type: 'mousePressed',
+      x,
+      y,
+      button: 'left',
+      clickCount: 1,
+    }, 4000),
+    sendCdpCommand(run, tabId, 'Input.dispatchMouseEvent', {
+      type: 'mouseReleased',
+      x,
+      y,
+      button: 'left',
+      clickCount: 1,
+    }, 4000),
+  ]);
 }
 
 async function pressKeyAction(run, tabId, keyName) {
@@ -501,7 +516,6 @@ async function executeSingleAction(run, action) {
     emitLog(run, `[ACTION] Navigating to ${normalized}`);
     await chrome.tabs.update(tabId, { url: normalized });
     await waitForTabReady(run, tabId, 12000);
-    await sleep(300, run.abortController.signal);
     const afterTab = await getTabSafe(run.activeTabId);
     emitStatus(run, {
       status: 'navigated',
@@ -552,15 +566,15 @@ async function executeSingleAction(run, action) {
 
   if (type === 'scroll') {
     const msg = await scrollPageAction(tabId, action.direction, action.amount);
-    await sleep(250, run.abortController.signal);
+    await sleep(60, run.abortController.signal);
     return { ok: true, outcome: msg, stopBatch: false };
   }
 
   if (type === 'press_key') {
     const msg = await pressKeyAction(run, tabId, action.key);
-    await sleep(450, run.abortController.signal);
+    await sleep(110, run.abortController.signal);
     const afterTab = await getTabSafe(run.activeTabId);
-    const navigated = Boolean(afterTab && afterTab.url !== beforeUrl);
+    const navigated = Boolean(afterTab && (afterTab.url !== beforeUrl || afterTab.status === 'loading'));
     if (navigated) await waitForTabReady(run, run.activeTabId, 9000);
     return { ok: true, outcome: msg, stopBatch: navigated };
   }
@@ -582,7 +596,7 @@ async function executeSingleAction(run, action) {
     let prep = await callInspector(tabId, 'prepareTarget', [targetId, hint, false]);
     if (prep && prep.reason === 'covered') {
       await pressKeyAction(run, tabId, 'Escape');
-      await sleep(250, run.abortController.signal);
+      await sleep(80, run.abortController.signal);
       prep = await callInspector(tabId, 'prepareTarget', [targetId, hint, false]);
     }
 
@@ -609,7 +623,7 @@ async function executeSingleAction(run, action) {
     }
 
     emitLog(run, `[ACTION] Clicked "${clickedLabel}"`);
-    await sleep(650, run.abortController.signal);
+    await sleep(140, run.abortController.signal);
     const activeNow = await getTabSafe(run.activeTabId);
     const navigated = Boolean(activeNow && (activeNow.url !== beforeUrl || activeNow.status === 'loading'));
     if (navigated || run.activeTabId !== tabId) {
@@ -654,7 +668,7 @@ async function executeSingleAction(run, action) {
     }
 
     emitLog(run, `[ACTION] Entered text into "${label}"${submit ? ' + Submit' : ''}`);
-    await sleep(submit ? 800 : 300, run.abortController.signal);
+    await sleep(submit ? 220 : 60, run.abortController.signal);
     const activeNow = await getTabSafe(run.activeTabId);
     const navigated = Boolean(activeNow && (activeNow.url !== beforeUrl || activeNow.status === 'loading'));
     if (navigated || submit) {
@@ -675,7 +689,7 @@ async function executeSingleAction(run, action) {
       return { ok: false, outcome: `Select failed: ${res ? res.reason : 'not_found'}`, stopBatch: false };
     }
     emitLog(run, `[ACTION] Selected "${res.selected || action.value}"`);
-    await sleep(300, run.abortController.signal);
+    await sleep(60, run.abortController.signal);
     return { ok: true, outcome: `Selected "${res.selected || action.value}"`, stopBatch: false };
   }
 

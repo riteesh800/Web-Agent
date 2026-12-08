@@ -1255,6 +1255,11 @@ async def browser_agent_stream(incoming_call):
                 workspace_path = prepare_agent_workspace()
                 workspace_holder["path"] = workspace_path
 
+                max_context_chars = max(
+                    20_000,
+                    int(ConfigRegistry.read_numeric_setting("AGENT_MAX_CONTEXT_CHARS", 75_000)),
+                )
+
                 navigation_agent = Agent(
                     task=goal_directive,
                     llm=llm_runtime,
@@ -1263,6 +1268,7 @@ async def browser_agent_stream(incoming_call):
                     extend_system_message=system_extension,
                     reasoning=reasoning_level,
                     workspace=workspace_path,
+                    max_context_chars=max_context_chars,
                     highlight_actions=False,
                     mode="ultrafast",
                     judge=False,

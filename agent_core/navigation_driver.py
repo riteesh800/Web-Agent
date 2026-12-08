@@ -1,4 +1,5 @@
 import asyncio
+import ctypes
 import functools
 import json
 import os
@@ -62,9 +63,10 @@ configure_repl_helpers_env()
 BROWSER_SPEED_DIRECTIVES = (
     "HIGH-SPEED & COMPLETE-EXECUTION BROWSING INSTRUCTIONS:\n"
     "1. ZERO-SKIPPING TASK CHECKLIST (MANDATORY):\n"
-    "   - On Step 1 in Python, parse EVERY requirement and constraint from the user's request into a dict variable `task_plan` "
-    "(e.g. login/email account, city/nearest venue/place, item/format/language, quantity/people count, price/budget limit, "
-    "quality/seat preference, and exact stopping page/gate). Keep `task_plan` updated in the persistent REPL.\n"
+    "   - On Step 1 in the SAME first `python(...)` cell, parse EVERY requirement and constraint from the user's request into `task_plan` "
+    "(login/email account, city/nearest venue/place, item/format/language, quantity/people count, price/budget limit, "
+    "quality/seat preference, and exact stopping page/gate) AND immediately perform the first navigation (`goto_url(...)` / search URL) "
+    "so zero step is spent only planning.\n"
     "   - NEVER skip any user requirement or assume a step succeeded without verifying it in the live page DOM/state. "
     "Never call `finish` / `finish_from_repl` until EVERY requested constraint is verified OR the requested stopping gate is visibly reached.\n\n"
     "2. NAVIGATION, DATES & AVOIDING URL GUESSING:\n"
@@ -74,9 +76,11 @@ BROWSER_SPEED_DIRECTIVES = (
     "real search bar, location picker, and filters — NEVER invent deep URLs or guess date slugs from memory "
     "(check `datetime.date.today()` in Python whenever today's date is needed).\n\n"
     "3. FAST BATCHED EXECUTION & RESILIENT HELPERS:\n"
-    "   - Combine known navigation and reads in ONE `python(...)` cell (`goto_url(url); bu.state()` or `dom_overview(...)`).\n"
-    "   - Never call `bu.state(max=...)` with `max > 9000`: REPL output clips at 12,000 chars and would cut off modals at the bottom of the page! "
-    "Use `bu.state(max=8000)` or `dom_overview(query='...')` (which puts open dialogs/modals FIRST and never overflows).\n"
+    "   - Combine known sequential setup, form fills (multiple visible `bu.type`/`bu.select` calls), and state checks in ONE `python(...)` cell, "
+    "stopping right after any action that triggers navigation, popup, CAPTCHA, or final submit.\n"
+    "   - `bu.click` / `bu.type` / `bu.select` / `bu.goto` already return updated page state automatically — skip redundant `screenshot()` or triple `bu.state()` calls on routine text/form steps. "
+    "Never call `bu.state(max=...)` with `max > 9000`: REPL output clips at 12,000 chars and would cut off modals at the bottom of the page! "
+    "Use `bu.state(max=5000)` (up to `8000` max) or `dom_overview(query='...')` (which puts open dialogs/modals FIRST and never overflows).\n"
     "   - If `bu.click(id)` fails with `Target covered`, `outside viewport`, or stale ID, immediately use `smart_click(id_or_text, text_hint='...')` "
     "(handles sticky headers/footers and reports new tabs or dialogs). Use `dismiss_overlays()` if a stray dropdown backdrop blocks clicks.\n"
     "   - Avoid blind `time.sleep()` after `bu.*` calls; use brief waits only when polling popups (`wait_for_new_tab(...)`).\n"
@@ -648,7 +652,7 @@ def _find_devtools_endpoint_in_dirs(dirs: list[Path]) -> Optional[Tuple[int, Opt
             lines = port_file.read_text(encoding="utf-8", errors="replace").splitlines()
             port = int(lines[0].strip())
             ws_path = lines[1].strip() if len(lines) > 1 and lines[1].strip().startswith("/") else None
-            with socket.create_connection(("127.0.0.1", port), timeout=0.5):
+            with socket.create_connection(("127.0.0.1", port), timeout=0.15):
                 return port, ws_path, base
         except (OSError, ValueError, IndexError):
             continue
@@ -767,6 +771,36 @@ def has_edge_remote_debugging_toggle() -> Optional[bool]:
     return has_browser_remote_debugging_toggle("edge")
 
 
+def _win32_is_process_running(exe_name: str) -> Optional[bool]:
+    """Fast (~12ms) Win32 EnumProcesses check avoiding heavy subprocess tasklist spawns."""
+    try:
+        psapi = ctypes.windll.psapi  # type: ignore[attr-defined]
+        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        pids = (ctypes.c_ulong * 4096)()
+        bytes_needed = ctypes.c_ulong()
+        if not psapi.EnumProcesses(pids, ctypes.sizeof(pids), ctypes.byref(bytes_needed)):
+            return None
+        count = min(4096, bytes_needed.value // ctypes.sizeof(ctypes.c_ulong))
+        target = exe_name.lower()
+        buf = ctypes.create_unicode_buffer(512)
+        # PROCESS_QUERY_LIMITED_INFORMATION (0x1000) works across normal and elevated processes.
+        for pid in pids[:count]:
+            if not pid:
+                continue
+            handle = kernel32.OpenProcess(0x1000, False, pid)
+            if handle:
+                try:
+                    size = ctypes.c_ulong(512)
+                    if kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+                        if buf.value.rsplit("\\", 1)[-1].lower() == target:
+                            return True
+                finally:
+                    kernel32.CloseHandle(handle)
+        return False
+    except Exception:
+        return None
+
+
 def is_browser_running(browser_id: str = "edge") -> bool:
     """Best-effort check whether Chrome, Edge, or Brave is currently running."""
     resolved = resolve_browser_id(browser_id) or "edge"
@@ -775,6 +809,11 @@ def is_browser_running(browser_id: str = "edge") -> bool:
     linux_proc = {"edge": "microsoft-edge", "chrome": "chrome", "brave": "brave"}[resolved]
     try:
         if sys.platform == "win32":
+            fast_hit = _win32_is_process_running(win_img)
+            if fast_hit is True:
+                return True
+            if fast_hit is False:
+                return False
             out = subprocess.check_output(
                 ["tasklist", "/FI", f"IMAGENAME eq {win_img}"],
                 text=True,

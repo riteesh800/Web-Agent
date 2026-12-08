@@ -47,7 +47,7 @@ def dismiss_overlays() -> str:
         _bh.cdp("Input.dispatchKeyEvent", type="keyUp", key="Escape", code="Escape", windowsVirtualKeyCode=27)
     except Exception as exc:
         return f"dismiss_overlays failed: {exc}"
-    time.sleep(0.12)
+    time.sleep(0.04)
     info = _page_url_and_dialogs()
     return f"Pressed Escape. URL: {info.get('url', '')} | Open dialogs: {len(info.get('dialogs') or [])}"
 
@@ -67,7 +67,7 @@ def scroll_page(dy: int = 500, dx: int = 0) -> dict[str, Any]:
             }};
         }})()"""
     )
-    time.sleep(0.08)
+    time.sleep(0.03)
     return res if isinstance(res, dict) else {"scrolled": dy}
 
 
@@ -90,7 +90,7 @@ def wait_for_new_tab(known_ids: Optional[Set[str] | list[str]] = None, timeout: 
                 url = (tab.get("url") or "").strip()
                 if url and url != "about:blank":
                     return tab
-        time.sleep(0.25)
+        time.sleep(0.08)
     for tab in _tabs_snapshot():
         tid = tab.get("targetId") or tab.get("target_id")
         if tid and tid not in baseline:
@@ -330,7 +330,7 @@ def smart_click(target: Union[int, str], text_hint: Optional[str] = None) -> str
         raise RuntimeError(f"smart_click({target!r}) did not click: {reason}{detail}")
 
     _bh.click_at_xy(float(prep["x"]), float(prep["y"]))
-    time.sleep(0.25)
+    time.sleep(0.07)
 
     after_tabs = _tabs_snapshot()
     new_tabs = [t for t in after_tabs if t.get("targetId") and t.get("targetId") not in before_tabs]

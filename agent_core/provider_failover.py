@@ -2,8 +2,10 @@ import asyncio
 import copy
 import logging
 import re
+import threading
 import time
 import uuid
+import weakref
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
@@ -45,9 +47,8 @@ DEFAULT_GEMINI_MODEL = "gemini-3-flash-preview"
 DEFAULT_GEMINI_FALLBACK_MODELS = (
     "gemini-3-flash-preview",
     "gemini-3.5-flash",
-    "gemini-3.5-flash-lite",
-    "gemini-3.8-flash",
-    "gemini-3.1-flash-lite",
+    "gemini-3.6-flash",
+    "gemini-flash-lite-latest",
 )
 DEFAULT_GROQ_MODEL = "qwen/qwen3.8-27b"
 DEFAULT_GROQ_MODELS = (
@@ -922,6 +923,28 @@ class ResilientModelBridge(WrapperModel):
             profile = getattr(model_obj, "profile", None)
             if isinstance(profile, dict) and profile.get("supports_thinking") is False:
                 sanitized_params = {k: v for k, v in sanitized_params.items() if k != "thinking"}  # type: ignore[assignment]
+            elif (
+                type(model_obj).__name__ == "GoogleModel"
+                and not ConfigRegistry.lookup_secret("AGENT_REASONING")
+                and ConfigRegistry.lookup_secret("AGENT_FAST_THINKING") != "0"
+            ):
+                lower_model = (model_name or "").lower()
+                supports_minimal = (
+                    (isinstance(profile, dict) and bool(profile.get("google_supports_minimal_thinking_level")))
+                    or "gemini-3" in lower_model
+                    or "flash-lite" in lower_model
+                )
+                req_thinking = sanitized_params.get("thinking")
+                if req_thinking == "medium":
+                    sanitized_params = {
+                        **sanitized_params,
+                        "thinking": "minimal" if supports_minimal else "low",
+                    }  # type: ignore[assignment]
+                elif req_thinking == "minimal" and not supports_minimal:
+                    sanitized_params = {
+                        **sanitized_params,
+                        "thinking": "low",
+                    }  # type: ignore[assignment]
 
         # Run model-specific message preparation if the model is a Pydantic AI Model (avoid calling twice on stubs).
         prepared_params = call_parameters
@@ -1288,6 +1311,52 @@ class ResilientModelBridge(WrapperModel):
         raise RuntimeError("No streaming model available.")
 
 
+_ASYNC_LOOP_PROVIDER_CACHE: "weakref.WeakKeyDictionary[Any, Dict[Tuple[Any, ...], Any]]" = (
+    weakref.WeakKeyDictionary()
+)
+_SYNC_CLIENT_CACHE_LOCK = threading.Lock()
+_SYNC_CLIENT_CACHE: Dict[Tuple[Any, ...], Any] = {}
+
+
+def _is_unmocked_type(cls: Any) -> bool:
+    return isinstance(cls, type) and getattr(cls, "_mock_name", None) is None
+
+
+def _get_cached_async_provider(key: Tuple[Any, ...], factory: Callable[[], Any], check_cls: Any) -> Any:
+    if not _is_unmocked_type(check_cls):
+        return factory()
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return factory()
+    bucket = _ASYNC_LOOP_PROVIDER_CACHE.get(loop)
+    if bucket is None:
+        bucket = {}
+        _ASYNC_LOOP_PROVIDER_CACHE[loop] = bucket
+    cached = bucket.get(key)
+    if cached is not None:
+        return cached
+    created = factory()
+    if len(bucket) >= 24:
+        bucket.clear()
+    bucket[key] = created
+    return created
+
+
+def _get_cached_sync_client(key: Tuple[Any, ...], factory: Callable[[], Any], check_cls: Any) -> Any:
+    if not _is_unmocked_type(check_cls):
+        return factory()
+    with _SYNC_CLIENT_CACHE_LOCK:
+        cached = _SYNC_CLIENT_CACHE.get(key)
+        if cached is not None:
+            return cached
+        created = factory()
+        if len(_SYNC_CLIENT_CACHE) >= 24:
+            _SYNC_CLIENT_CACHE.clear()
+        _SYNC_CLIENT_CACHE[key] = created
+        return created
+
+
 def _build_fast_google_model(
     api_key: str,
     *,
@@ -1301,10 +1370,14 @@ def _build_fast_google_model(
     settings: Dict[str, Any] = {"max_retries": max_retries}
     if thinking is not None:
         settings["thinking"] = thinking
-
+    provider = _get_cached_async_provider(
+        ("google_provider", api_key),
+        lambda: GoogleProvider(api_key=api_key),
+        GoogleProvider,
+    )
     return GoogleModel(
         model_name,
-        provider=GoogleProvider(api_key=api_key),
+        provider=provider,
         settings=settings,
     )
 
@@ -1319,7 +1392,11 @@ def _build_gemini_models(
     from pydantic_ai.models.google import GoogleModel
     from pydantic_ai.providers.google import GoogleProvider
 
-    provider = GoogleProvider(api_key=api_key)
+    provider = _get_cached_async_provider(
+        ("google_provider", api_key),
+        lambda: GoogleProvider(api_key=api_key),
+        GoogleProvider,
+    )
     settings: Dict[str, Any] = {"max_retries": max_retries}
     if thinking is not None:
         settings["thinking"] = thinking
@@ -1339,15 +1416,21 @@ def _build_fast_groq_model(
     from pydantic_ai.models.openai import OpenAIChatModel
     from pydantic_ai.providers.openai import OpenAIProvider
 
-    client = AsyncOpenAI(
-        base_url="https://api.groq.com/openai/v1",
-        api_key=api_key,
-        max_retries=0,
-        timeout=timeout,
+    provider = _get_cached_async_provider(
+        ("groq_provider", api_key, float(timeout)),
+        lambda: OpenAIProvider(
+            openai_client=AsyncOpenAI(
+                base_url="https://api.groq.com/openai/v1",
+                api_key=api_key,
+                max_retries=0,
+                timeout=timeout,
+            )
+        ),
+        AsyncOpenAI,
     )
     return OpenAIChatModel(
         model_name,
-        provider=OpenAIProvider(openai_client=client),
+        provider=provider,
         profile=compatible_profile(),
     )
 
@@ -1362,13 +1445,18 @@ def _build_groq_models(
     from pydantic_ai.models.openai import OpenAIChatModel
     from pydantic_ai.providers.openai import OpenAIProvider
 
-    client = AsyncOpenAI(
-        base_url="https://api.groq.com/openai/v1",
-        api_key=api_key,
-        max_retries=0,
-        timeout=timeout,
+    provider = _get_cached_async_provider(
+        ("groq_provider", api_key, float(timeout)),
+        lambda: OpenAIProvider(
+            openai_client=AsyncOpenAI(
+                base_url="https://api.groq.com/openai/v1",
+                api_key=api_key,
+                max_retries=0,
+                timeout=timeout,
+            )
+        ),
+        AsyncOpenAI,
     )
-    provider = OpenAIProvider(openai_client=client)
     profile = compatible_profile()
     return [
         (model_id, OpenAIChatModel(model_id, provider=provider, profile=profile))
@@ -1386,14 +1474,19 @@ def _build_openrouter_models(
     from pydantic_ai.models.openai import OpenAIChatModel
     from pydantic_ai.providers.openai import OpenAIProvider
 
-    client = AsyncOpenAI(
-        base_url="https://openrouter.ai/api/v1",
-        api_key=api_key,
-        max_retries=0,
-        timeout=timeout,
-        default_headers={"HTTP-Referer": "http://localhost:5000", "X-Title": "Web Agent"},
+    provider = _get_cached_async_provider(
+        ("openrouter_provider", api_key, float(timeout)),
+        lambda: OpenAIProvider(
+            openai_client=AsyncOpenAI(
+                base_url="https://openrouter.ai/api/v1",
+                api_key=api_key,
+                max_retries=0,
+                timeout=timeout,
+                default_headers={"HTTP-Referer": "http://localhost:5000", "X-Title": "Web Agent"},
+            )
+        ),
+        AsyncOpenAI,
     )
-    provider = OpenAIProvider(openai_client=client)
     profile = compatible_profile()
     return [
         (model_id, OpenAIChatModel(model_id, provider=provider, profile=profile))
@@ -1667,11 +1760,15 @@ async def execute_dialogue_query(
     def _invoke_openrouter(secret: str) -> str:
         import openai
 
-        remote_client = openai.OpenAI(
-            base_url="https://openrouter.ai/api/v1",
-            api_key=secret,
-            timeout=effective_timeout,
-            default_headers={"HTTP-Referer": "http://localhost:5000", "X-Title": "Web Agent"},
+        remote_client = _get_cached_sync_client(
+            ("sync_openrouter", secret, float(effective_timeout)),
+            lambda: openai.OpenAI(
+                base_url="https://openrouter.ai/api/v1",
+                api_key=secret,
+                timeout=effective_timeout,
+                default_headers={"HTTP-Referer": "http://localhost:5000", "X-Title": "Web Agent"},
+            ),
+            openai.OpenAI,
         )
         inbound_context = _build_openai_messages()
         candidate_models = [
@@ -1734,17 +1831,30 @@ async def execute_dialogue_query(
 
     def _invoke_gemini(secret: str) -> str:
         from google import genai
+        from google.genai import types as genai_types
 
-        remote_client = genai.Client(api_key=secret)
+        remote_client = _get_cached_sync_client(
+            ("sync_gemini", secret),
+            lambda: genai.Client(api_key=secret),
+            genai.Client,
+        )
         inbound_context = [
             {"role": role, "parts": [{"text": text}]}
             for role, text in _build_alternating_turns("model", include_brief=True)
         ]
 
         gemini_fault: Optional[Exception] = None
-        for gemini_candidate in [DEFAULT_GEMINI_MODEL, "gemini-3.5-flash-lite", "gemini-flash-latest"]:
+        for gemini_candidate in [DEFAULT_GEMINI_MODEL, "gemini-3.6-flash", "gemini-3.5-flash", "gemini-flash-lite-latest"]:
             try:
-                gemini_output = remote_client.models.generate_content(model=gemini_candidate, contents=inbound_context)
+                gen_kwargs: Dict[str, Any] = {
+                    "model": gemini_candidate,
+                    "contents": inbound_context,
+                }
+                if "gemini-3" in gemini_candidate or "flash-lite" in gemini_candidate:
+                    gen_kwargs["config"] = genai_types.GenerateContentConfig(
+                        thinking_config=genai_types.ThinkingConfig(thinking_level="MINIMAL")
+                    )
+                gemini_output = remote_client.models.generate_content(**gen_kwargs)
                 if gemini_output.text and gemini_output.text.strip():
                     return gemini_output.text.strip()
             except Exception as exc:
@@ -1756,10 +1866,14 @@ async def execute_dialogue_query(
     def _invoke_groq(secret: str) -> str:
         import openai
 
-        remote_client = openai.OpenAI(
-            base_url="https://api.groq.com/openai/v1",
-            api_key=secret,
-            timeout=effective_timeout,
+        remote_client = _get_cached_sync_client(
+            ("sync_groq", secret, float(effective_timeout)),
+            lambda: openai.OpenAI(
+                base_url="https://api.groq.com/openai/v1",
+                api_key=secret,
+                timeout=effective_timeout,
+            ),
+            openai.OpenAI,
         )
         inbound_context = _build_openai_messages()
         groq_fault: Optional[Exception] = None
@@ -1833,11 +1947,19 @@ async def execute_dialogue_query(
             ("OpenAI", openai_keys, _invoke_openai),
             ("Anthropic", anthropic_keys, _invoke_anthropic),
         ]
+    elif len(context_brief or "") <= 16_000:
+        runners = [
+            ("Groq", groq_keys, _invoke_groq),
+            ("Google Gemini", google_keys, _invoke_gemini),
+            ("OpenRouter", openrouter_keys, _invoke_openrouter),
+            ("OpenAI", openai_keys, _invoke_openai),
+            ("Anthropic", anthropic_keys, _invoke_anthropic),
+        ]
     else:
         runners = [
-            ("OpenRouter", openrouter_keys, _invoke_openrouter),
             ("Google Gemini", google_keys, _invoke_gemini),
             ("Groq", groq_keys, _invoke_groq),
+            ("OpenRouter", openrouter_keys, _invoke_openrouter),
             ("OpenAI", openai_keys, _invoke_openai),
             ("Anthropic", anthropic_keys, _invoke_anthropic),
         ]
