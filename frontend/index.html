@@ -540,8 +540,8 @@
                                     <div class="open-browser-status-group">
                                         <span id="openBrowserStatusBadge" class="open-browser-status-badge status-pending">Checking...</span>
                                         <button type="button" id="btnOpenLiveTab" class="btn btn-edge-setup" onclick="focusOrOpenLiveTab()" style="display:none;" title="Switch to the active browser tab">Open Live Tab ↗</button>
+                                        <button type="button" id="btnOpenCloudPerms" class="btn btn-edge-setup" onclick="openCloudPermissionsModal()" style="display:none;" title="Open permissions &amp; extension setup">Permissions</button>
                                         <a id="btnDownloadExtension" class="btn btn-edge-setup" href="/api/extension-bundle.zip" download="web-agent-extension.zip" style="display:none; text-decoration:none;" title="Download one-time Browser Companion Extension (.zip)">Download Extension (.zip)</a>
-                                        <button type="button" id="btnOpenCloudPerms" class="btn btn-subtle" onclick="openCloudPermissionsModal()" style="display:none;" title="Review browser permissions">Permissions</button>
                                         <button type="button" id="btnOpenBrowserInspect" class="btn btn-subtle" onclick="openBrowserInspectTab()" style="display:none;" title="Open browser permission page">Open Setup</button>
                                         <button type="button" id="btnCopyEdgeInspect" class="btn btn-edge-setup" onclick="copyEdgeInspectUrl()" style="display:none;">Copy Link</button>
                                         <button type="button" id="btnRecheckBrowserStatus" class="btn btn-subtle" onclick="refreshOpenBrowserStatus()">
@@ -733,6 +733,6 @@
     </div>
 
     <div id="toastContainer" class="toast-container" aria-live="polite"></div>
-    <script src="/static/scripts/orchestrator_ui.js?v=18"></script>
+    <script src="/static/scripts/orchestrator_ui.js?v=19"></script>
 </body>
 </html>

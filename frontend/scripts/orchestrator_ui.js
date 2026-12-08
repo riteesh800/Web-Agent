@@ -1259,7 +1259,7 @@ function applyClientBrowserUi() {
             : (remoteHosted ? `Browser Companion · ${browser.name}` : `${browser.name} Setup`);
     }
     if (downloadExtBtn) {
-        downloadExtBtn.style.display = (remoteHosted && !extensionConnected) ? 'inline-flex' : 'none';
+        downloadExtBtn.style.display = 'none';
     }
     if (cloudNote) {
         if (extensionConnected) {
@@ -1267,10 +1267,10 @@ function applyClientBrowserUi() {
             cloudNote.textContent = 'Extension connected — tasks run in an adjacent tab with your logins.';
         } else {
             cloudNote.style.display = remoteHosted ? 'block' : 'none';
-            cloudNote.textContent = 'Install Extension (.zip) once for real next-tab runs (or use Cloud fallback).';
+            cloudNote.textContent = 'Cloud ready, or open Permissions to download Extension (.zip) for real tabs.';
         }
     }
-    if (permsBtn) permsBtn.style.display = (remoteHosted && (!extensionConnected || getMissingRunPermissionsSync().length > 0)) ? 'inline-flex' : 'none';
+    if (permsBtn) permsBtn.style.display = remoteHosted ? 'inline-flex' : 'none';
     if (recheckBtn) recheckBtn.style.display = 'inline-flex';
     if (instructions && extensionConnected) instructions.style.display = 'none';
     syncAuthUi();
@@ -2117,7 +2117,7 @@ async function refreshOpenBrowserStatus() {
         if (openInspectBtn) openInspectBtn.style.display = 'none';
         if (instructions) instructions.style.display = 'none';
         if (downloadExtBtn) downloadExtBtn.style.display = 'none';
-        if (permsBtn) permsBtn.style.display = 'none';
+        if (permsBtn) permsBtn.style.display = isRemoteHosted() ? 'inline-flex' : 'none';
         if (cloudNote) {
             cloudNote.style.display = 'block';
             cloudNote.textContent = `Extension v${extensionVersion || '1.0.0'} connected — tasks open a real ${browserLabel} tab right next to Web Agent.`;
@@ -2145,8 +2145,8 @@ async function refreshOpenBrowserStatus() {
 
         if (copyBtn) copyBtn.style.display = 'none';
         if (openInspectBtn) openInspectBtn.style.display = 'none';
-        if (downloadExtBtn) downloadExtBtn.style.display = 'inline-flex';
-        if (permsBtn) permsBtn.style.display = (!extensionConnected || getMissingRunPermissionsSync().length > 0) ? 'inline-flex' : 'none';
+        if (downloadExtBtn) downloadExtBtn.style.display = 'none';
+        if (permsBtn) permsBtn.style.display = 'inline-flex';
         if (liveTabBtn) liveTabBtn.style.display = activeLiveViewUrl ? 'inline-flex' : 'none';
 
         const extPageUrl = browser.id === 'edge'
@@ -2159,7 +2159,7 @@ async function refreshOpenBrowserStatus() {
             if (instructions) instructions.style.display = 'none';
             if (cloudNote) {
                 cloudNote.style.display = 'block';
-                cloudNote.textContent = 'Cloud ready, or install Extension (.zip) once for real tabs beside this page.';
+                cloudNote.textContent = 'Cloud ready, or open Permissions to download Extension (.zip) once for real tabs beside this page.';
             }
             badge.className = 'open-browser-status-badge status-ready';
             badge.textContent = 'Cloud Ready · Install Extension for Real Tabs';
@@ -2168,7 +2168,7 @@ async function refreshOpenBrowserStatus() {
             if (instructions) instructions.style.display = 'block';
             if (stepsList) {
                 stepsList.innerHTML = `
-                    <li>Click <strong>Download Extension (.zip)</strong> above &amp; unzip</li>
+                    <li>Click <strong>Permissions</strong> above → <strong>Download Extension (.zip)</strong> &amp; unzip</li>
                     <li>Open <code>${escapeHtml(extPageUrl)}</code> → turn ON <strong>Developer mode</strong></li>
                     <li>Click <strong>Load unpacked</strong> → select unzipped folder</li>
                     <li>Refresh this tab</li>
