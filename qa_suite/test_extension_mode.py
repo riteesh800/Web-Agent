@@ -308,7 +308,7 @@ function makeEl(id) {
   'taskHistoryContainer', 'taskHistoryList', 'cloudPermissionsModal',
   'cloudPermsFeedbackBox', 'modalExtensionCard', 'permExtBadge',
   'btnModalDownloadExt', 'btnCopyModalExtUrl', 'modalExtInstallSteps', 'modalExtPageCode',
-  'permPopupBadge', 'permNotifyBadge', 'permClipboardBadge',
+  'permPopupBadge', 'permClipboardBadge',
   'unsupportedBrowserBanner', 'unsupportedBrowserModal', 'toastContainer',
 ].forEach((id) => { elements[id] = makeEl(id); });
 

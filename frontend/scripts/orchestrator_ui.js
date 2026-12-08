@@ -261,9 +261,6 @@ function getMissingRunPermissionsSync() {
     if (!extensionConnected && !(cloudPermPopupGranted || safeStorageGet('web_agent_popup_granted') === '1')) {
         missing.push('popups');
     }
-    if (typeof Notification !== 'undefined' && Notification.permission !== 'granted') {
-        missing.push('notifications');
-    }
     if (cloudPermClipboardState === 'denied') {
         missing.push('clipboard');
     }
@@ -278,15 +275,8 @@ function buildMissingPermissionsMessage(missingList, fromRunAttempt = false) {
     if (missingList.includes('popups')) {
         steps.push('2) Pop-ups: Click Allow Permissions (if blocked, allow in the address bar).');
     }
-    if (missingList.includes('notifications')) {
-        if (typeof Notification !== 'undefined' && Notification.permission === 'denied') {
-            steps.push('3) Notifications blocked: Click the icon left of the URL → set Notifications to Allow → click Allow Permissions.');
-        } else {
-            steps.push('3) Notifications: Click Allow Permissions and click Allow in the browser prompt.');
-        }
-    }
     if (missingList.includes('clipboard')) {
-        steps.push('4) Clipboard blocked: Click the icon left of the URL → set Clipboard to Allow.');
+        steps.push('3) Clipboard blocked: Click the icon left of the URL → set Clipboard to Allow.');
     }
     const prefix = fromRunAttempt
         ? 'Give all required permissions before starting your task: '
@@ -326,18 +316,6 @@ async function syncCloudPermissionBadges() {
         setPermBadgeState('permPopupBadge', 'allowed', 'Allowed');
     } else {
         setPermBadgeState('permPopupBadge', 'pending', 'Click Allow');
-    }
-
-    if (typeof Notification !== 'undefined') {
-        if (Notification.permission === 'granted') {
-            setPermBadgeState('permNotifyBadge', 'allowed', 'Allowed');
-        } else if (Notification.permission === 'denied') {
-            setPermBadgeState('permNotifyBadge', 'blocked', 'Blocked');
-        } else {
-            setPermBadgeState('permNotifyBadge', 'pending', 'Click Allow');
-        }
-    } else {
-        setPermBadgeState('permNotifyBadge', 'allowed', 'Optional');
     }
 
     try {
@@ -806,14 +784,6 @@ async function requestCloudBrowserPermissions() {
         setPermBadgeState('permPopupBadge', 'allowed', 'Allowed');
     }
 
-    if (typeof Notification !== 'undefined' && Notification.requestPermission && Notification.permission === 'default') {
-        try {
-            await Notification.requestPermission();
-        } catch (err) {
-            // Ignore notification rejection
-        }
-    }
-
     await syncCloudPermissionBadges();
 
     if (allowBtn) allowBtn.disabled = false;
@@ -854,16 +824,6 @@ function maybeShowFirstTimeCloudPermissions() {
     if (safeStorageGet('web_agent_setup_ext_v1') === '1') return;
     cloudPermissionsPromptShown = true;
     openCloudPermissionsModal();
-}
-
-function sendCloudBrowserNotification(title, body) {
-    try {
-        if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-            new Notification(title, { body });
-        }
-    } catch (err) {
-        // Ignore notification errors
-    }
 }
 
 function buildLiveLoadingHtml() {
@@ -1129,7 +1089,6 @@ function handleExtensionWindowMessage(event) {
             confirmBtn.innerHTML = `${SVG_ICONS.check}<span>Done</span>`;
         }
         appendLogItem(`[Verification Required] ${payload.reason || 'Complete verification in the open tab.'}`, 'entry-warn');
-        sendCloudBrowserNotification('Web Agent — Verification Required', payload.reason || 'Complete verification in your working tab.');
     } else if (eventType === 'EXT_MISSING_INFO_REQUIRED') {
         const card = document.getElementById('missingInfoWarningCard');
         const fieldsEl = document.getElementById('missingInfoFieldsText');
@@ -1175,10 +1134,6 @@ function handleExtensionWindowMessage(event) {
             clearDocumentAfterQuery(false);
         }
         resetTaskControlsToIdle(succeeded, !payload.recordedOnServer);
-        sendCloudBrowserNotification(
-            succeeded ? 'Web Agent — Task Completed' : 'Web Agent — Task Notice',
-            resultText.slice(0, 120)
-        );
     } else if (eventType === 'EXT_STOPPED') {
         appendLogItem(payload.result || 'Task stopped by user.', 'entry-err');
         if (payload.documentConsumed) {
@@ -2936,7 +2891,6 @@ function triggerBrowserWorkflow() {
                         confirmBtn.innerHTML = `${SVG_ICONS.check}<span>Done</span>`;
                     }
                     appendLogItem(`[Verification Required] ${receivedPacket.reason || `Human verification required in ${activeBrowserName}.`}`, 'entry-warn');
-                    sendCloudBrowserNotification('Web Agent — Verification Required', receivedPacket.reason || 'Complete verification in the live browser tab and click Done.');
                 } else if (receivedPacket.type === 'verification_completed') {
                     const card = document.getElementById('humanVerificationCard');
                     if (card) {
@@ -2977,7 +2931,6 @@ function triggerBrowserWorkflow() {
                         `[Missing Info] ${fieldPrefix}I don't know this information. Please enter it there and press Continue — I will continue my work.`,
                         'entry-warn'
                     );
-                    sendCloudBrowserNotification('Web Agent — Missing Information', `Please fill ${missingFields || 'required field(s)'} in the live browser tab and click Continue.`);
                 } else if (receivedPacket.type === 'missing_info_completed') {
                     hideMissingInfoWarningCard();
                     appendLogItem(receivedPacket.text || 'Continue clicked — resuming browser agent...', 'entry-status');
@@ -3000,10 +2953,6 @@ function triggerBrowserWorkflow() {
                         }
                     }
                     refreshHistoryAfterOutcome(Boolean(receivedPacket.success));
-                    sendCloudBrowserNotification(
-                        receivedPacket.success ? 'Web Agent — Task Completed' : 'Web Agent — Task Notice',
-                        resultText.slice(0, 120)
-                    );
                 } else if (receivedPacket.type === 'stopped') {
                     const card = document.getElementById('humanVerificationCard');
                     if (card) card.style.display = 'none';

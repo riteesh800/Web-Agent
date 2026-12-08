@@ -388,7 +388,7 @@ const elements = {};
 for (const id of [
     'unsupportedBrowserBanner', 'unsupportedBrowserTitle', 'unsupportedBrowserMessage',
     'unsupportedBrowserModal', 'unsupportedModalTitle', 'unsupportedModalMessage', 'btnCopySiteForBrowser',
-    'cloudPermissionsModal', 'permPopupBadge', 'permNotifyBadge', 'permClipboardBadge', 'cloudPermsFeedbackBox', 'btnAllowCloudPerms',
+    'cloudPermissionsModal', 'permPopupBadge', 'permClipboardBadge', 'cloudPermsFeedbackBox', 'btnAllowCloudPerms',
     'navBrowserBadge', 'browserIdentityPill', 'browserIdentityDot', 'browserIdentityText',
     'composerBrowserHint', 'useOpenBrowserLabel', 'useOpenBrowserCheckbox', 'backgroundModeCheckbox',
     'openBrowserSetupNotice', 'openBrowserTitleText', 'openBrowserStatusBadge',
@@ -656,7 +656,7 @@ function makeEl(id) {
     'cloudPermissionsModal', 'cloudPermsFeedbackBox', 'btnAllowCloudPerms',
     'modalExtensionCard', 'permExtBadge', 'btnModalDownloadExt', 'btnCopyModalExtUrl',
     'modalExtInstallSteps', 'modalExtPageCode',
-    'permPopupBadge', 'permNotifyBadge', 'permClipboardBadge',
+    'permPopupBadge', 'permClipboardBadge',
     'unsupportedBrowserBanner', 'unsupportedBrowserModal', 'toastContainer',
     'navBrowserBadge', 'browserIdentityPill', 'browserIdentityDot', 'browserIdentityText',
     'activeModelPill', 'activeModelPillText', 'liveActiveModelBadge', 'engineChainPill',
@@ -668,8 +668,6 @@ const streams = [];
 const postedMessages = [];
 const windowListeners = {};
 const mockStorage = {};
-let notificationPerm = 'default';
-let notificationShouldGrant = false;
 let popupShouldAllow = false;
 
 class MockEventSource {
@@ -698,13 +696,6 @@ const sandbox = {
     localStorage: {
         getItem: (k) => (k in mockStorage ? mockStorage[k] : null),
         setItem: (k, v) => { mockStorage[k] = String(v); },
-    },
-    Notification: {
-        get permission() { return notificationPerm; },
-        async requestPermission() {
-            if (notificationShouldGrant) notificationPerm = 'granted';
-            return notificationPerm;
-        },
     },
     navigator: {
         userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/145.0.0.0 Safari/537.36',
@@ -746,18 +737,10 @@ vm.runInNewContext(source, sandbox);
     assert.strictEqual(streams.length, 0);
     assert.strictEqual(elements.cloudPermissionsModal.style.display, 'block');
 
-    // 3. Partial grant (Pop-ups allowed, Notifications still denied/default) still keeps modal open and blocks
+    // 3. Granting Pop-ups auto-closes modal & runs the pending task cleanly!
     popupShouldAllow = true;
     await sandbox.requestCloudBrowserPermissions();
-    assert.strictEqual(streams.length, 0);
-    assert.strictEqual(elements.cloudPermissionsModal.style.display, 'block');
     assert.strictEqual(elements.permPopupBadge.textContent, 'Allowed');
-    assert.strictEqual(elements.permNotifyBadge.textContent, 'Click Allow');
-
-    // 4. Granting remaining permission (Notifications) auto-closes modal & runs the pending task!
-    notificationShouldGrant = true;
-    await sandbox.requestCloudBrowserPermissions();
-    assert.strictEqual(elements.permNotifyBadge.textContent, 'Allowed');
     assert.strictEqual(elements.cloudPermissionsModal.style.display, 'none');
     assert.strictEqual(streams.length, 1);
     assert.ok(streams[0].url.includes('Check%20latest%20AI%20news'));
