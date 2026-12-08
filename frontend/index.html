@@ -674,6 +674,14 @@
                                         <span>AI Assistant</span>
                                     </div>
                                 </div>
+                                <div class="chat-mode-switcher" id="chatModeSwitcher" role="tablist" aria-label="Chat mode">
+                                    <button type="button" id="btnChatModeAgent" class="chat-mode-tab active" role="tab" aria-selected="true" onclick="switchChatMode('agent')">
+                                        <span>Web Agent Work</span>
+                                    </button>
+                                    <button type="button" id="btnChatModeNormal" class="chat-mode-tab" role="tab" aria-selected="false" onclick="switchChatMode('normal')">
+                                        <span>Normal Chatbot</span>
+                                    </button>
+                                </div>
                                 <button type="button" class="btn btn-subtle" onclick="resetDialogueHistory()">Clear Chat</button>
                             </div>
 
@@ -733,6 +741,6 @@
     </div>
 
     <div id="toastContainer" class="toast-container" aria-live="polite"></div>
-    <script src="/static/scripts/orchestrator_ui.js?v=19"></script>
+    <script src="/static/scripts/orchestrator_ui.js?v=20"></script>
 </body>
 </html>

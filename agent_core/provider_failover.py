@@ -8,6 +8,7 @@ import uuid
 import weakref
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from browser_use import ChatAnthropic, ChatGoogle, ChatOpenAI
@@ -1319,7 +1320,11 @@ _SYNC_CLIENT_CACHE: Dict[Tuple[Any, ...], Any] = {}
 
 
 def _is_unmocked_type(cls: Any) -> bool:
-    return isinstance(cls, type) and getattr(cls, "_mock_name", None) is None
+    return (
+        isinstance(cls, type)
+        and getattr(cls, "_mock_name", None) is None
+        and getattr(cls, "__module__", "").startswith(("google.", "openai", "pydantic_ai."))
+    )
 
 
 def _get_cached_async_provider(key: Tuple[Any, ...], factory: Callable[[], Any], check_cls: Any) -> Any:
@@ -1716,7 +1721,17 @@ async def execute_dialogue_query(
     *,
     explicit_keys: Optional[Dict[str, Any]] = None,
     strict_explicit_only: bool = False,
+    chat_mode: str = "agent",
 ) -> str:
+    is_normal_chat = str(chat_mode or "agent").strip().lower() == "normal"
+    effective_brief = "" if is_normal_chat else context_brief
+    normal_system_prompt = (
+        f"You are Gemini, a helpful general-purpose AI assistant. "
+        f"Answer the user's question directly, accurately, and naturally like a normal AI chatbot. "
+        f"Current local date and time: {datetime.now().strftime('%A, %B %d, %Y %I:%M %p')}."
+        if is_normal_chat
+        else ""
+    )
     if strict_explicit_only:
         key_map = explicit_keys if isinstance(explicit_keys, dict) else {}
         openrouter_keys = _normalize_explicit_key_list(key_map.get("openrouter"))
@@ -1742,12 +1757,14 @@ async def execute_dialogue_query(
 
     def _build_openai_messages() -> list[dict[str, str]]:
         inbound_context: list[dict[str, str]] = []
-        if context_brief:
+        if is_normal_chat and normal_system_prompt:
+            inbound_context.append({"role": "system", "content": normal_system_prompt})
+        elif effective_brief:
             inbound_context.append({
                 "role": "system",
                 "content": (
                     "You are an AI research consultant. The user performed automated web research.\n"
-                    f"RESEARCH BRIEF:\n{context_brief}\n\n"
+                    f"RESEARCH BRIEF:\n{effective_brief}\n\n"
                     "Answer user questions accurately based on this brief."
                 ),
             })
@@ -1804,11 +1821,11 @@ async def execute_dialogue_query(
 
     def _build_alternating_turns(assistant_tag: str, include_brief: bool = True) -> list[tuple[str, str]]:
         turns: list[tuple[str, str]] = []
-        if include_brief and context_brief:
+        if not is_normal_chat and include_brief and effective_brief:
             turns.append((
                 "user",
                 "You are an AI research consultant. The user performed automated web research.\n"
-                f"RESEARCH BRIEF:\n{context_brief}\n\n"
+                f"RESEARCH BRIEF:\n{effective_brief}\n\n"
                 "Answer user questions accurately based on this brief.",
             ))
             turns.append((assistant_tag, "Understood. Ready to consult based on the research brief."))
@@ -1850,10 +1867,13 @@ async def execute_dialogue_query(
                     "model": gemini_candidate,
                     "contents": inbound_context,
                 }
+                config_kwargs: Dict[str, Any] = {}
+                if is_normal_chat and normal_system_prompt:
+                    config_kwargs["system_instruction"] = normal_system_prompt
                 if "gemini-3" in gemini_candidate or "flash-lite" in gemini_candidate:
-                    gen_kwargs["config"] = genai_types.GenerateContentConfig(
-                        thinking_config=genai_types.ThinkingConfig(thinking_level="MINIMAL")
-                    )
+                    config_kwargs["thinking_config"] = genai_types.ThinkingConfig(thinking_level="MINIMAL")
+                if config_kwargs:
+                    gen_kwargs["config"] = genai_types.GenerateContentConfig(**config_kwargs)
                 gemini_output = remote_client.models.generate_content(**gen_kwargs)
                 if gemini_output.text and gemini_output.text.strip():
                     return gemini_output.text.strip()
@@ -1914,11 +1934,15 @@ async def execute_dialogue_query(
 
         remote_client = anthropic.Anthropic(api_key=secret, timeout=effective_timeout)
         system_prompt = (
-            "You are an AI research consultant. The user performed automated web research.\n"
-            f"RESEARCH BRIEF:\n{context_brief}\n\n"
-            "Answer user questions accurately based on this brief."
-            if context_brief
-            else ""
+            normal_system_prompt
+            if is_normal_chat
+            else (
+                "You are an AI research consultant. The user performed automated web research.\n"
+                f"RESEARCH BRIEF:\n{effective_brief}\n\n"
+                "Answer user questions accurately based on this brief."
+                if effective_brief
+                else ""
+            )
         )
         messages = [
             {"role": role, "content": text}
@@ -1939,7 +1963,7 @@ async def execute_dialogue_query(
         raise RuntimeError("Anthropic returned empty payload")
 
     provider_errors: List[str] = []
-    if strict_explicit_only:
+    if strict_explicit_only or is_normal_chat:
         runners = [
             ("Google Gemini", google_keys, _invoke_gemini),
             ("Groq", groq_keys, _invoke_groq),
@@ -1947,7 +1971,7 @@ async def execute_dialogue_query(
             ("OpenAI", openai_keys, _invoke_openai),
             ("Anthropic", anthropic_keys, _invoke_anthropic),
         ]
-    elif len(context_brief or "") <= 16_000:
+    elif len(effective_brief or "") <= 16_000:
         runners = [
             ("Groq", groq_keys, _invoke_groq),
             ("Google Gemini", google_keys, _invoke_gemini),

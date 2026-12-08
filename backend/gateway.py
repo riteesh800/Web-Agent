@@ -602,6 +602,7 @@ async def dialogue_turn_action(incoming_call):
         raw_history = payload_dict.get("history", [])
         prior_messages = raw_history if isinstance(raw_history, list) else []
         attached_findings = str(payload_dict.get("context") or "").strip()
+        chat_mode = "normal" if str(payload_dict.get("mode") or "agent").strip().lower() == "normal" else "agent"
 
         if not client_question:
             return JSONResponse({"error": "Query message cannot be blank"}, status_code=400)
@@ -619,14 +620,21 @@ async def dialogue_turn_action(incoming_call):
         except ValueError as key_err:
             return JSONResponse({"error": str(key_err), "reply": f"❌ {key_err}"}, status_code=400)
 
-        effective_context = attached_findings
-        if doc_slot_key:
-            active_doc = doc_store.get_active_document(slot_key=doc_slot_key)
-            if active_doc:
-                doc_block = format_attached_document_block(active_doc["filename"], active_doc["content"])
-                effective_context = f"{effective_context}\n\n{doc_block}".strip() if effective_context else doc_block
+        if chat_mode == "normal":
+            # Normal Chatbot mode stays strictly isolated from Web Agent findings & attached documents.
+            effective_context = ""
+        else:
+            effective_context = attached_findings
+            if doc_slot_key:
+                active_doc = doc_store.get_active_document(slot_key=doc_slot_key)
+                if active_doc:
+                    doc_block = format_attached_document_block(active_doc["filename"], active_doc["content"])
+                    effective_context = f"{effective_context}\n\n{doc_block}".strip() if effective_context else doc_block
 
         ConfigRegistry.sync_environment()
+        dialogue_kwargs: Dict[str, Any] = {}
+        if chat_mode == "normal":
+            dialogue_kwargs["chat_mode"] = "normal"
         try:
             if key_ctx["strict_explicit_only"]:
                 assistant_statement = await execute_dialogue_query(
@@ -636,6 +644,7 @@ async def dialogue_turn_action(incoming_call):
                     timeout_allowance=12.0,
                     explicit_keys=key_ctx["explicit_keys"],
                     strict_explicit_only=True,
+                    **dialogue_kwargs,
                 )
             else:
                 assistant_statement = await execute_dialogue_query(
@@ -643,28 +652,32 @@ async def dialogue_turn_action(incoming_call):
                     past_conversation=prior_messages,
                     context_brief=effective_context,
                     timeout_allowance=12.0,
+                    **dialogue_kwargs,
                 )
         finally:
-            if doc_slot_key and doc_store.get_status(slot_key=doc_slot_key).get("has_document"):
+            if chat_mode != "normal" and doc_slot_key and doc_store.get_status(slot_key=doc_slot_key).get("has_document"):
                 try:
                     doc_store.clear_document(slot_key=doc_slot_key)
                     doc_consumed = True
                 except Exception:
                     pass
 
-        if user_id:
+        saved_to_history = False
+        if user_id and chat_mode != "normal":
             try:
                 ChatHistoryDatabase.record_turn(
                     user_id=user_id,
                     user_message=client_question,
                     assistant_reply=assistant_statement,
                 )
+                saved_to_history = True
             except Exception as chat_hist_err:
                 service_logger.warning(f"Could not save chat history: {chat_hist_err}")
 
         return JSONResponse({
             "reply": assistant_statement,
-            "saved_to_history": bool(user_id),
+            "mode": chat_mode,
+            "saved_to_history": saved_to_history,
             "document_consumed": doc_consumed,
         })
 

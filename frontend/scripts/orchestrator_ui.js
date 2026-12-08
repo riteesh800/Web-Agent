@@ -1,6 +1,8 @@
 let selectedViewMode = 'browser';
+let activeChatMode = 'agent';
 let retainedResearchOutput = '';
 let conversationHistoryRecords = [];
+let normalChatHistoryRecords = [];
 let activeLiveStreamConnection = null;
 let isTaskRunning = false;
 let isStoppingTask = false;
@@ -574,17 +576,13 @@ async function fetchChatHistory() {
         const data = await res.json();
         const messages = Array.isArray(data.messages) ? data.messages : [];
         conversationHistoryRecords = [];
-        threadDisplay.innerHTML = '';
-        if (messages.length === 0) {
-            appendMessageBubble('ai', 'Ready. Ask anything.');
-            return;
-        }
         messages.forEach((m) => {
-            const role = m.role === 'user' ? 'user' : 'ai';
             const txt = String(m.text || '');
-            appendMessageBubble(role, txt);
             conversationHistoryRecords.push({ role: m.role === 'user' ? 'user' : 'assistant', text: txt });
         });
+        if (activeChatMode === 'agent') {
+            renderActiveChatThread();
+        }
     } catch (err) {
         console.warn('Failed to fetch chat history:', err);
     }
@@ -603,11 +601,8 @@ async function onAuthenticatedUserChanged(user) {
         ]);
     } else {
         conversationHistoryRecords = [];
-        const threadDisplay = document.getElementById('chatThreadDisplay');
-        if (threadDisplay) {
-            threadDisplay.innerHTML = '';
-            appendMessageBubble('ai', 'Ready. Ask anything.');
-        }
+        normalChatHistoryRecords = [];
+        renderActiveChatThread();
         clearDocumentAfterQuery(true);
         hideTaskHistory();
         resetUserApiKeysState();
@@ -3200,6 +3195,60 @@ async function duplicateSummaryContent() {
     showUiToast(copied ? 'Result summary copied to clipboard.' : 'Could not copy summary to clipboard.', copied ? 'success' : 'warn');
 }
 
+function renderActiveChatThread(emptyMessage = null) {
+    const threadDisplay = document.getElementById('chatThreadDisplay');
+    if (!threadDisplay) return;
+    const isNormal = activeChatMode === 'normal';
+    const records = isNormal ? normalChatHistoryRecords : conversationHistoryRecords;
+    threadDisplay.innerHTML = '';
+    if (!records || records.length === 0) {
+        const greeting = emptyMessage || (isNormal
+            ? 'Normal Chatbot ready. Ask any general question like Gemini — no Web Agent history or results attached.'
+            : 'Ready. Ask anything.');
+        appendMessageBubble('ai', greeting);
+        return;
+    }
+    records.forEach((m) => {
+        const role = m.role === 'user' ? 'user' : 'ai';
+        appendMessageBubble(role, String(m.text || ''));
+    });
+}
+
+function switchChatMode(modeName) {
+    activeChatMode = modeName === 'normal' ? 'normal' : 'agent';
+    const isNormal = activeChatMode === 'normal';
+    const agentBtn = document.getElementById('btnChatModeAgent');
+    const normalBtn = document.getElementById('btnChatModeNormal');
+    if (agentBtn) {
+        agentBtn.classList.toggle('active', !isNormal);
+        if (typeof agentBtn.setAttribute === 'function') {
+            agentBtn.setAttribute('aria-selected', isNormal ? 'false' : 'true');
+        }
+    }
+    if (normalBtn) {
+        normalBtn.classList.toggle('active', isNormal);
+        if (typeof normalBtn.setAttribute === 'function') {
+            normalBtn.setAttribute('aria-selected', isNormal ? 'true' : 'false');
+        }
+    }
+
+    const bannerBox = document.getElementById('researchMemoryBanner');
+    if (bannerBox) {
+        bannerBox.style.display = (!isNormal && retainedResearchOutput) ? 'flex' : 'none';
+    }
+    const chatInput = document.getElementById('chatQueryInputBox');
+    if (chatInput) {
+        if (isNormal) {
+            chatInput.placeholder = 'Ask anything directly like Gemini...';
+        } else {
+            chatInput.placeholder = retainedResearchOutput
+                ? 'Ask questions about the web research findings...'
+                : 'Ask AI...';
+        }
+    }
+    renderActiveChatThread();
+}
+
 function routeFindingsToDialogue() {
     if (!retainedResearchOutput) return;
     const bannerBox = document.getElementById('researchMemoryBanner');
@@ -3207,6 +3256,7 @@ function routeFindingsToDialogue() {
     const chatInput = document.getElementById('chatQueryInputBox');
 
     if (previewArea) previewArea.innerHTML = renderSafeMarkdown(retainedResearchOutput);
+    switchChatMode('agent');
     if (bannerBox) bannerBox.style.display = 'flex';
 
     switchApplicationView('chat');
@@ -3241,20 +3291,16 @@ function clearContextMemory() {
 }
 
 function resetDialogueHistory() {
+    if (activeChatMode === 'normal') {
+        normalChatHistoryRecords = [];
+        renderActiveChatThread('Chat cleared.');
+        return;
+    }
     conversationHistoryRecords = [];
     if (currentAuthUser) {
         fetch('/api/chat/history', { method: 'DELETE' }).catch(() => {});
     }
-    const threadDisplay = document.getElementById('chatThreadDisplay');
-    if (!threadDisplay) return;
-    threadDisplay.innerHTML = `
-        <div class="message-row row-ai">
-            <div class="avatar avatar-ai" aria-hidden="true">${SVG_ICONS.aiAvatar}</div>
-            <div class="bubble bubble-ai markdown-surface">
-                Chat cleared.
-            </div>
-        </div>
-    `;
+    renderActiveChatThread('Chat cleared.');
 }
 
 function dispatchPresetChatQuestion(questionText) {
@@ -3307,6 +3353,18 @@ async function sendUserQuery() {
         return;
     }
 
+    const sendMode = activeChatMode === 'normal' ? 'normal' : 'agent';
+    const historyToSend = sendMode === 'normal' ? normalChatHistoryRecords : conversationHistoryRecords;
+    const requestPayload = {
+        message: userQueryText,
+        history: historyToSend,
+        context: sendMode === 'normal' ? '' : retainedResearchOutput,
+        use_own_api: useOwnApiRequested,
+    };
+    if (sendMode === 'normal') {
+        requestPayload.mode = 'normal';
+    }
+
     isChatSending = true;
     appendMessageBubble('user', userQueryText);
     promptField.value = '';
@@ -3321,25 +3379,27 @@ async function sendUserQuery() {
         const networkCallResult = await fetch('/api/chat', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                message: userQueryText,
-                history: conversationHistoryRecords,
-                context: retainedResearchOutput,
-                use_own_api: useOwnApiRequested,
-            }),
+            body: JSON.stringify(requestPayload),
         });
         const serverPacket = await networkCallResult.json().catch(() => ({}));
         const replyText = serverPacket.reply || serverPacket.error || `Request failed (HTTP ${networkCallResult.status}).`;
 
-        appendMessageBubble('ai', replyText);
-        if (serverPacket.document_consumed) {
+        if (activeChatMode === sendMode) {
+            appendMessageBubble('ai', replyText);
+        }
+        if (sendMode !== 'normal' && serverPacket.document_consumed) {
             clearDocumentAfterQuery(false);
         }
         if (networkCallResult.ok && !serverPacket.error && !serverPacket.is_api_limit) {
-            conversationHistoryRecords.push({ role: 'user', text: userQueryText });
-            conversationHistoryRecords.push({ role: 'assistant', text: replyText });
-            if (conversationHistoryRecords.length > 10) {
-                conversationHistoryRecords = conversationHistoryRecords.slice(-10);
+            const targetHistory = sendMode === 'normal' ? normalChatHistoryRecords : conversationHistoryRecords;
+            targetHistory.push({ role: 'user', text: userQueryText });
+            targetHistory.push({ role: 'assistant', text: replyText });
+            if (targetHistory.length > 10) {
+                if (sendMode === 'normal') {
+                    normalChatHistoryRecords = targetHistory.slice(-10);
+                } else {
+                    conversationHistoryRecords = targetHistory.slice(-10);
+                }
             }
         }
     } catch (networkFault) {

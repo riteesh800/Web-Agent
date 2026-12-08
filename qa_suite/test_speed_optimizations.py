@@ -263,6 +263,177 @@ class TestSpeedOptimizations(unittest.TestCase):
         self.assertIsInstance(captured[0].get("max_context_chars"), int)
         self.assertGreaterEqual(captured[0]["max_context_chars"], 20_000)
 
+    def test_normal_chatbot_isolates_web_agent_context_and_routes_gemini_first(self):
+        from starlette.testclient import TestClient
+        from agent_core.provider_failover import execute_dialogue_query
+        from backend.gateway import build_server_app
+
+        seen_gemini = []
+        call_order = []
+
+        class FakeGenAIClient:
+            def __init__(self, **_kw):
+                self.models = SimpleNamespace(generate_content=self._gen)
+
+            def _gen(self, **kwargs):
+                call_order.append("gemini")
+                seen_gemini.append(kwargs)
+                return SimpleNamespace(text="General Gemini answer")
+
+        class FakeOpenAI:
+            def __init__(self, *, base_url="", **_kw):
+                self.base_url = base_url
+                self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
+
+            def _create(self, **_kw):
+                call_order.append("groq")
+                return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="Groq"))])
+
+        async def _run():
+            env_keys = {
+                "GROQ_API_KEY": "gsk_test_1234567890",
+                "GOOGLE_API_KEY": "AIzaSy_test_1234567890",
+            }
+            with (
+                patch.dict(os.environ, env_keys, clear=False),
+                patch("google.genai.Client", FakeGenAIClient),
+                patch("openai.OpenAI", FakeOpenAI),
+            ):
+                reply = await execute_dialogue_query(
+                    "Explain gravity",
+                    [],
+                    context_brief="Secret Web Agent booking result: PVR Rs 250",
+                    chat_mode="normal",
+                )
+                self.assertEqual(reply, "General Gemini answer")
+                self.assertEqual(call_order, ["gemini"])
+                self.assertNotIn("RESEARCH BRIEF", str(seen_gemini[0]))
+                self.assertNotIn("PVR Rs 250", str(seen_gemini[0]))
+
+        asyncio.run(_run())
+
+        captured_calls = []
+
+        async def _fake_exec(**kwargs):
+            captured_calls.append(kwargs)
+            return "Normal response"
+
+        mock_store = MagicMock()
+        mock_store.get_status.return_value = {"has_document": True}
+
+        with (
+            patch("backend.gateway.resolve_user_from_request", return_value={"id": "user_1", "email": "u@gmail.com"}),
+            patch("backend.gateway.AttachedDocumentStore.get_store", return_value=mock_store),
+            patch("backend.gateway.execute_dialogue_query", side_effect=_fake_exec),
+            patch("backend.gateway.ChatHistoryDatabase.record_turn") as mock_record,
+        ):
+            client = TestClient(build_server_app())
+            resp = client.post(
+                "/api/chat",
+                json={
+                    "message": "Hi Gemini",
+                    "context": "Old Web Agent scraped result",
+                    "mode": "normal",
+                },
+            )
+            self.assertEqual(resp.status_code, 200)
+            body = resp.json()
+            self.assertEqual(body["reply"], "Normal response")
+            self.assertEqual(body["mode"], "normal")
+            self.assertFalse(body["saved_to_history"])
+            self.assertFalse(body["document_consumed"])
+            mock_store.clear_document.assert_not_called()
+            mock_record.assert_not_called()
+            self.assertEqual(captured_calls[0]["context_brief"], "")
+            self.assertEqual(captured_calls[0]["chat_mode"], "normal")
+
+    def test_frontend_chat_mode_switcher_isolates_threads_and_context(self):
+        import subprocess
+        script_path = (Path(__file__).resolve().parent.parent / "frontend" / "scripts" / "orchestrator_ui.js").as_posix()
+        index_html = (Path(__file__).resolve().parent.parent / "frontend" / "index.html").read_text(encoding="utf-8")
+        self.assertIn('id="btnChatModeAgent"', index_html)
+        self.assertIn('id="btnChatModeNormal"', index_html)
+        self.assertIn("Web Agent Work", index_html)
+        self.assertIn("Normal Chatbot", index_html)
+
+        node_script = f"""
+const fs = require('fs');
+const vm = require('vm');
+const assert = require('assert');
+const code = fs.readFileSync('{script_path}', 'utf8');
+
+function makeEl(id) {{
+  const el = {{
+    id, value: '', checked: false, disabled: false, textContent: '', innerHTML: '', placeholder: '',
+    style: {{ display: 'block' }}, children: [], attributes: {{}},
+    classList: {{
+      _set: new Set(),
+      add(c) {{ this._set.add(c); }},
+      remove(c) {{ this._set.delete(c); }},
+      toggle(c, force) {{ if (force === undefined) {{ if (this._set.has(c)) this._set.delete(c); else this._set.add(c); }} else if (force) this._set.add(c); else this._set.delete(c); }},
+      contains(c) {{ return this._set.has(c); }},
+    }},
+    setAttribute(k, v) {{ this.attributes[k] = String(v); }},
+    appendChild(child) {{ this.children.push(child); this.innerHTML += child.innerHTML || child.textContent || ''; }},
+    focus() {{}}, scrollIntoView() {{}}, addEventListener() {{}},
+  }};
+  return el;
+}}
+
+const elements = {{}};
+['btnChatModeAgent', 'btnChatModeNormal', 'researchMemoryBanner', 'findingsSnippetBody',
+ 'chatThreadDisplay', 'chatQueryInputBox', 'thinkingIndicatorBox', 'dispatchQueryButton',
+ 'useOwnApiToggle', 'toastContainer'].forEach(id => elements[id] = makeEl(id));
+
+const chatRequests = [];
+const sandbox = {{
+  console, JSON, URL, encodeURIComponent, setTimeout, clearTimeout, Promise, Math, Date,
+  marked: {{ parse: s => s }},
+  localStorage: {{ getItem: () => null, setItem() {{}} }},
+  navigator: {{ userAgent: 'Chrome/145.0.0.0' }},
+  window: {{ location: {{ hostname: 'localhost', origin: 'http://localhost:5000', protocol: 'http:' }}, addEventListener() {{}} }},
+  document: {{ getElementById: id => elements[id] || null, createElement: t => makeEl(t), addEventListener() {{}} }},
+  fetch: async (url, opts) => {{
+    if (url === '/api/chat') {{
+      const parsed = JSON.parse(opts.body);
+      chatRequests.push(parsed);
+      return {{ ok: true, status: 200, json: async () => ({{ reply: parsed.mode === 'normal' ? 'Normal Reply' : 'Agent Reply' }}) }};
+    }}
+    return {{ ok: true, status: 200, json: async () => ({{}}) }};
+  }},
+}};
+vm.runInNewContext(code, sandbox);
+
+(async () => {{
+  vm.runInNewContext("retainedResearchOutput = 'Scraped Movie Tickets';", sandbox);
+  sandbox.routeFindingsToDialogue();
+  assert.strictEqual(elements.researchMemoryBanner.style.display, 'flex');
+
+  // 1. Default mode is Web Agent Work and includes research context
+  elements.chatQueryInputBox.value = 'What price did agent find?';
+  await sandbox.sendUserQuery();
+  assert.strictEqual(chatRequests[0].context, 'Scraped Movie Tickets');
+  assert.strictEqual(chatRequests[0].mode, undefined);
+
+  // 2. Switch to Normal Chatbot -> hides research banner and sends empty context + mode='normal'
+  sandbox.switchChatMode('normal');
+  assert.strictEqual(elements.researchMemoryBanner.style.display, 'none');
+  elements.chatQueryInputBox.value = 'Explain relativity';
+  await sandbox.sendUserQuery();
+  assert.strictEqual(chatRequests[1].context, '');
+  assert.strictEqual(chatRequests[1].mode, 'normal');
+  assert.strictEqual(chatRequests[1].history.length, 0);
+
+  // 3. Clearing Normal Chatbot does not clear Web Agent Work history
+  sandbox.resetDialogueHistory();
+  sandbox.switchChatMode('agent');
+  assert.strictEqual(elements.researchMemoryBanner.style.display, 'flex');
+  assert.strictEqual(vm.runInNewContext("conversationHistoryRecords.length", sandbox), 2);
+}})().catch(err => {{ console.error(err); process.exit(1); }});
+"""
+        proc = subprocess.run(["node", "-e", node_script], capture_output=True, text=True, timeout=15)
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr or proc.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
