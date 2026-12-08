@@ -625,6 +625,19 @@ async def dialogue_turn_action(incoming_call):
             effective_context = ""
         else:
             effective_context = attached_findings
+            if not effective_context and user_id:
+                try:
+                    recent_tasks = TaskHistoryDatabase.list_recent_tasks(user_id=user_id, limit=1)
+                    if recent_tasks and isinstance(recent_tasks[0], dict):
+                        last_task = str(recent_tasks[0].get("task") or "").strip()
+                        if last_task:
+                            outcome_word = "Succeeded" if recent_tasks[0].get("succeeded") else "Finished/Failed"
+                            effective_context = (
+                                f"LAST WEB AGENT TASK (what the user asked Web Agent to do):\n{last_task}\n"
+                                f"Status: {outcome_word}"
+                            )
+                except Exception:
+                    pass
             if doc_slot_key:
                 active_doc = doc_store.get_active_document(slot_key=doc_slot_key)
                 if active_doc:

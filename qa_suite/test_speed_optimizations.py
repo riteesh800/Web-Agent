@@ -383,7 +383,7 @@ function makeEl(id) {{
 const elements = {{}};
 ['btnChatModeAgent', 'btnChatModeNormal', 'researchMemoryBanner', 'findingsSnippetBody',
  'chatThreadDisplay', 'chatQueryInputBox', 'thinkingIndicatorBox', 'dispatchQueryButton',
- 'useOwnApiToggle', 'toastContainer'].forEach(id => elements[id] = makeEl(id));
+ 'chatQuickPrompts', 'useOwnApiToggle', 'toastContainer'].forEach(id => elements[id] = makeEl(id));
 
 const chatRequests = [];
 const sandbox = {{
@@ -409,26 +409,35 @@ vm.runInNewContext(code, sandbox);
   sandbox.routeFindingsToDialogue();
   assert.strictEqual(elements.researchMemoryBanner.style.display, 'flex');
 
-  // 1. Default mode is Web Agent Work and includes research context
+  // 1. Default mode is Web Agent Work and includes both research context & lastWebAgentTask when present
   elements.chatQueryInputBox.value = 'What price did agent find?';
   await sandbox.sendUserQuery();
   assert.strictEqual(chatRequests[0].context, 'Scraped Movie Tickets');
   assert.strictEqual(chatRequests[0].mode, undefined);
+  assert.strictEqual(elements.chatQuickPrompts.style.display, 'none');
 
-  // 2. Switch to Normal Chatbot -> hides research banner and sends empty context + mode='normal'
+  vm.runInNewContext("lastWebAgentTask = 'Find cheapest laptop';", sandbox);
+  elements.chatQueryInputBox.value = 'What did I ask?';
+  await sandbox.sendUserQuery();
+  assert(chatRequests[1].context.includes('Find cheapest laptop'));
+  assert(chatRequests[1].context.includes('Scraped Movie Tickets'));
+
+  // 2. Switch to Normal Chatbot -> hides research banner, shows general suggestions, sends empty context + mode='normal'
   sandbox.switchChatMode('normal');
   assert.strictEqual(elements.researchMemoryBanner.style.display, 'none');
+  assert.strictEqual(elements.chatQuickPrompts.style.display, 'flex');
   elements.chatQueryInputBox.value = 'Explain relativity';
   await sandbox.sendUserQuery();
-  assert.strictEqual(chatRequests[1].context, '');
-  assert.strictEqual(chatRequests[1].mode, 'normal');
-  assert.strictEqual(chatRequests[1].history.length, 0);
+  assert.strictEqual(chatRequests[2].context, '');
+  assert.strictEqual(chatRequests[2].mode, 'normal');
+  assert.strictEqual(chatRequests[2].history.length, 0);
 
   // 3. Clearing Normal Chatbot does not clear Web Agent Work history
   sandbox.resetDialogueHistory();
   sandbox.switchChatMode('agent');
   assert.strictEqual(elements.researchMemoryBanner.style.display, 'flex');
-  assert.strictEqual(vm.runInNewContext("conversationHistoryRecords.length", sandbox), 2);
+  assert.strictEqual(elements.chatQuickPrompts.style.display, 'none');
+  assert.strictEqual(vm.runInNewContext("conversationHistoryRecords.length", sandbox), 4);
 }})().catch(err => {{ console.error(err); process.exit(1); }});
 """
         proc = subprocess.run(["node", "-e", node_script], capture_output=True, text=True, timeout=15)

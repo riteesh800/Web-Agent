@@ -1725,13 +1725,31 @@ async def execute_dialogue_query(
 ) -> str:
     is_normal_chat = str(chat_mode or "agent").strip().lower() == "normal"
     effective_brief = "" if is_normal_chat else context_brief
-    normal_system_prompt = (
-        f"You are Gemini, a helpful general-purpose AI assistant. "
-        f"Answer the user's question directly, accurately, and naturally like a normal AI chatbot. "
-        f"Current local date and time: {datetime.now().strftime('%A, %B %d, %Y %I:%M %p')}."
-        if is_normal_chat
-        else ""
-    )
+    if is_normal_chat:
+        agent_system_prompt = (
+            f"You are Gemini, a helpful general-purpose AI assistant. "
+            f"Answer the user's question directly, accurately, and naturally like a normal AI chatbot. "
+            f"Current local date and time: {datetime.now().strftime('%A, %B %d, %Y %I:%M %p')}."
+        )
+    elif effective_brief:
+        agent_system_prompt = (
+            "You are the Web Agent Work assistant. Answer questions STRICTLY about the user's last Web Agent task, "
+            "its result/findings, or attached document provided below.\n"
+            f"LAST WEB AGENT WORK & RESULT:\n{effective_brief}\n\n"
+            "STRICT SCOPE RULES:\n"
+            "1. Only answer questions directly related to the Web Agent task/work/result above or any attached document.\n"
+            "2. Do NOT answer unrelated general questions (today's date/day, greetings small talk, general coding, math, weather, trivia, etc.).\n"
+            "3. If the user asks anything unrelated to the last Web Agent work and result above, reply briefly: "
+            "\"I only answer questions about your last Web Agent task and its result. Please switch to **Normal Chatbot** for general questions.\""
+        )
+    else:
+        agent_system_prompt = (
+            "You are the Web Agent Work assistant. Currently no Web Agent task or result is attached yet.\n"
+            "STRICT SCOPE RULES:\n"
+            "1. Do NOT answer general questions (today's date/day, trivia, coding, weather, etc.).\n"
+            "2. Reply briefly instructing the user to run a Browser Agent task first (so you have a Web Agent task and result to discuss) "
+            "or switch to **Normal Chatbot** for general questions."
+        )
     if strict_explicit_only:
         key_map = explicit_keys if isinstance(explicit_keys, dict) else {}
         openrouter_keys = _normalize_explicit_key_list(key_map.get("openrouter"))
@@ -1757,17 +1775,8 @@ async def execute_dialogue_query(
 
     def _build_openai_messages() -> list[dict[str, str]]:
         inbound_context: list[dict[str, str]] = []
-        if is_normal_chat and normal_system_prompt:
-            inbound_context.append({"role": "system", "content": normal_system_prompt})
-        elif effective_brief:
-            inbound_context.append({
-                "role": "system",
-                "content": (
-                    "You are an AI research consultant. The user performed automated web research.\n"
-                    f"RESEARCH BRIEF:\n{effective_brief}\n\n"
-                    "Answer user questions accurately based on this brief."
-                ),
-            })
+        if agent_system_prompt:
+            inbound_context.append({"role": "system", "content": agent_system_prompt})
         for past_item in clean_history:
             speaker_tag = "user" if past_item.get("role") == "user" else "assistant"
             inbound_context.append({"role": speaker_tag, "content": str(past_item.get("text", ""))})
@@ -1824,11 +1833,11 @@ async def execute_dialogue_query(
         if not is_normal_chat and include_brief and effective_brief:
             turns.append((
                 "user",
-                "You are an AI research consultant. The user performed automated web research.\n"
-                f"RESEARCH BRIEF:\n{effective_brief}\n\n"
-                "Answer user questions accurately based on this brief.",
+                "Web Agent Work & Result Context:\n"
+                f"{effective_brief}\n\n"
+                "Answer ONLY questions about this Web Agent task and result.",
             ))
-            turns.append((assistant_tag, "Understood. Ready to consult based on the research brief."))
+            turns.append((assistant_tag, "Understood. I will answer strictly about this Web Agent task and result."))
         for past_item in clean_history:
             role = "user" if past_item.get("role") == "user" else assistant_tag
             text = str(past_item.get("text", "")).strip()
@@ -1868,8 +1877,8 @@ async def execute_dialogue_query(
                     "contents": inbound_context,
                 }
                 config_kwargs: Dict[str, Any] = {}
-                if is_normal_chat and normal_system_prompt:
-                    config_kwargs["system_instruction"] = normal_system_prompt
+                if agent_system_prompt:
+                    config_kwargs["system_instruction"] = agent_system_prompt
                 if "gemini-3" in gemini_candidate or "flash-lite" in gemini_candidate:
                     config_kwargs["thinking_config"] = genai_types.ThinkingConfig(thinking_level="MINIMAL")
                 if config_kwargs:
@@ -1933,17 +1942,7 @@ async def execute_dialogue_query(
         import anthropic
 
         remote_client = anthropic.Anthropic(api_key=secret, timeout=effective_timeout)
-        system_prompt = (
-            normal_system_prompt
-            if is_normal_chat
-            else (
-                "You are an AI research consultant. The user performed automated web research.\n"
-                f"RESEARCH BRIEF:\n{effective_brief}\n\n"
-                "Answer user questions accurately based on this brief."
-                if effective_brief
-                else ""
-            )
-        )
+        system_prompt = agent_system_prompt
         messages = [
             {"role": role, "content": text}
             for role, text in _build_alternating_turns("assistant", include_brief=False)

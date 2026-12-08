@@ -1,5 +1,6 @@
 let selectedViewMode = 'browser';
 let activeChatMode = 'agent';
+let lastWebAgentTask = '';
 let retainedResearchOutput = '';
 let conversationHistoryRecords = [];
 let normalChatHistoryRecords = [];
@@ -600,6 +601,8 @@ async function onAuthenticatedUserChanged(user) {
             fetchUserApiKeys(),
         ]);
     } else {
+        lastWebAgentTask = '';
+        retainedResearchOutput = '';
         conversationHistoryRecords = [];
         normalChatHistoryRecords = [];
         renderActiveChatThread();
@@ -1336,6 +1339,9 @@ async function fetchTaskHistory() {
 function renderTaskHistory(historyItems) {
     const container = document.getElementById('taskHistoryContainer');
     const list = document.getElementById('taskHistoryList');
+    if (historyItems && historyItems.length > 0 && !lastWebAgentTask) {
+        lastWebAgentTask = String(historyItems[0].task || '').trim();
+    }
     if (!container || !list) return;
 
     if (!historyItems || historyItems.length === 0) {
@@ -2677,6 +2683,8 @@ function triggerBrowserWorkflow() {
         showUiToast('Upload a .txt or .md document first, or turn OFF the document toggle.', 'warn');
         return;
     }
+    lastWebAgentTask = directiveQuery;
+    retainedResearchOutput = '';
 
     const backgroundCheckbox = document.getElementById('backgroundModeCheckbox');
     const isBackground = Boolean(backgroundCheckbox && backgroundCheckbox.checked);
@@ -3195,6 +3203,21 @@ async function duplicateSummaryContent() {
     showUiToast(copied ? 'Result summary copied to clipboard.' : 'Could not copy summary to clipboard.', copied ? 'success' : 'warn');
 }
 
+function buildWebAgentChatContext() {
+    const taskPart = String(lastWebAgentTask || '').trim();
+    const resultPart = String(retainedResearchOutput || '').trim();
+    if (taskPart && resultPart) {
+        return `LAST WEB AGENT TASK (what the user asked the Web Agent to do):\n${taskPart}\n\nLAST WEB AGENT RESULT:\n${resultPart}`;
+    }
+    if (resultPart) {
+        return resultPart;
+    }
+    if (taskPart) {
+        return `LAST WEB AGENT TASK (what the user asked the Web Agent to do):\n${taskPart}\n\nLAST WEB AGENT RESULT:\n(No result output recorded in the current session yet.)`;
+    }
+    return '';
+}
+
 function renderActiveChatThread(emptyMessage = null) {
     const threadDisplay = document.getElementById('chatThreadDisplay');
     if (!threadDisplay) return;
@@ -3204,7 +3227,7 @@ function renderActiveChatThread(emptyMessage = null) {
     if (!records || records.length === 0) {
         const greeting = emptyMessage || (isNormal
             ? 'Normal Chatbot ready. Ask any general question like Gemini — no Web Agent history or results attached.'
-            : 'Ready. Ask anything.');
+            : 'Web Agent Work assistant ready. Ask about your last Web Agent task and its result.');
         appendMessageBubble('ai', greeting);
         return;
     }
@@ -3235,6 +3258,10 @@ function switchChatMode(modeName) {
     const bannerBox = document.getElementById('researchMemoryBanner');
     if (bannerBox) {
         bannerBox.style.display = (!isNormal && retainedResearchOutput) ? 'flex' : 'none';
+    }
+    const quickPrompts = document.getElementById('chatQuickPrompts');
+    if (quickPrompts) {
+        quickPrompts.style.display = isNormal ? 'flex' : 'none';
     }
     const chatInput = document.getElementById('chatQueryInputBox');
     if (chatInput) {
@@ -3284,10 +3311,11 @@ async function duplicateContextToClipboard() {
 
 function clearContextMemory() {
     retainedResearchOutput = '';
+    lastWebAgentTask = '';
     const banner = document.getElementById('researchMemoryBanner');
     const chatInput = document.getElementById('chatQueryInputBox');
     if (banner) banner.style.display = 'none';
-    if (chatInput) chatInput.placeholder = 'Ask AI...';
+    if (chatInput) chatInput.placeholder = 'Ask about your last Web Agent task and result...';
 }
 
 function resetDialogueHistory() {
@@ -3358,7 +3386,7 @@ async function sendUserQuery() {
     const requestPayload = {
         message: userQueryText,
         history: historyToSend,
-        context: sendMode === 'normal' ? '' : retainedResearchOutput,
+        context: sendMode === 'normal' ? '' : buildWebAgentChatContext(),
         use_own_api: useOwnApiRequested,
     };
     if (sendMode === 'normal') {
