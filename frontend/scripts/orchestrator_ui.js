@@ -32,6 +32,7 @@ let cloudPermissionsPromptShown = false;
 let cloudPermPopupGranted = false;
 let cloudPermClipboardState = 'ready';
 let pendingRunAfterPermissions = false;
+let pendingRunRequiresExtension = false;
 let attachedDocumentState = {
     hasDocument: false,
     docId: null,
@@ -253,12 +254,29 @@ function setPermBadgeState(badgeId, state, labelText) {
     el.textContent = labelText;
 }
 
-function getMissingRunPermissionsSync() {
+const LOGGED_IN_SESSION_PATTERNS = [
+    /\b(?:already|currently|existing)\s+(?:logged|signed)\s*-?\s*in\b/i,
+    /\b(?:logged|signed)\s*-?\s*in\s+(?:account|session|profile|browser|tab|user|mail|email|gmail|site|app)\b/i,
+    /\buse\s+(?:the\s+)?(?:already\s+)?(?:logged|signed)\s*-?\s*in\b/i,
+    /\bfrom\s+(?:my|the)\s+(?:already\s+)?(?:logged|signed)\s*-?\s*in\b/i,
+    /\buse\s+my\s+(?:existing\s+|current\s+)?(?:account|session|login|profile)\b/i,
+    /\b(?:in|on|using|use)\s+(?:this|that|the\s+same|current|my|open)\s+(?:specific\s+)?(?:chrome|edge|brave|browser)\b/i,
+    /\balready\s+(?:logged|signed)\b/i,
+];
+
+function taskRequiresLoggedInSession(taskText) {
+    const cleaned = String(taskText || '').trim();
+    if (!cleaned) return false;
+    return LOGGED_IN_SESSION_PATTERNS.some((pattern) => pattern.test(cleaned));
+}
+
+function getMissingRunPermissionsSync(options = {}) {
     if (!isRemoteHosted()) {
         return [];
     }
+    const requireExtension = Boolean(options && options.requireExtension);
     const missing = [];
-    if (!extensionConnected && !cloudBrowserAvailable) {
+    if (!extensionConnected && (!cloudBrowserAvailable || requireExtension)) {
         missing.push('extension');
     }
     if (!extensionConnected && !(cloudPermPopupGranted || safeStorageGet('web_agent_popup_granted') === '1')) {
@@ -270,16 +288,23 @@ function getMissingRunPermissionsSync() {
     return missing;
 }
 
-function buildMissingPermissionsMessage(missingList, fromRunAttempt = false) {
+function buildMissingPermissionsMessage(missingList, fromRunAttempt = false, requireExtensionReason = false) {
     const steps = [];
     if (missingList.includes('extension')) {
-        steps.push('1) Install the Extension above (Download, unzip, Load unpacked) and refresh this page.');
+        if (requireExtensionReason) {
+            steps.push('This task needs your already logged-in browser session (Cloud Browser is a fresh guest session with no saved logins). Install the Extension above (Download .zip, Load unpacked) and refresh this page so tasks run in a real tab with your logins.');
+        } else {
+            steps.push('1) Install the Extension above (Download, unzip, Load unpacked) and refresh this page.');
+        }
     }
     if (missingList.includes('popups')) {
         steps.push('2) Pop-ups: Click Allow Permissions (if blocked, allow in the address bar).');
     }
     if (missingList.includes('clipboard')) {
         steps.push('3) Clipboard blocked: Click the icon left of the URL → set Clipboard to Allow.');
+    }
+    if (requireExtensionReason && missingList.includes('extension')) {
+        return steps.join(' ');
     }
     const prefix = fromRunAttempt
         ? 'Give all required permissions before starting your task: '
@@ -375,18 +400,19 @@ function onModalExtensionDownloadClicked() {
     syncAuthUi();
 }
 
-function openCloudPermissionsModal(missingPerms = null) {
+function openCloudPermissionsModal(missingPerms = null, options = {}) {
     const browser = detectedClientBrowser || detectClientBrowserSync();
     if (browser && !browser.isTestSandbox && !browser.supported) {
         openUnsupportedBrowserModal(browser);
         return;
     }
+    const requireExtReason = Boolean(options && options.requireExtensionReason);
     const modal = document.getElementById('cloudPermissionsModal');
     const feedback = document.getElementById('cloudPermsFeedbackBox');
     if (feedback) {
         if (Array.isArray(missingPerms) && missingPerms.length > 0) {
             feedback.className = 'api-feedback-msg api-feedback-error';
-            feedback.textContent = buildMissingPermissionsMessage(missingPerms, true);
+            feedback.textContent = buildMissingPermissionsMessage(missingPerms, true, requireExtReason);
             feedback.style.display = 'block';
         } else {
             feedback.style.display = 'none';
@@ -399,6 +425,7 @@ function openCloudPermissionsModal(missingPerms = null) {
 
 function closeCloudPermissionsModal(markAck = false) {
     pendingRunAfterPermissions = false;
+    pendingRunRequiresExtension = false;
     if (markAck) {
         firstOpenSetupAcknowledged = true;
         safeStorageSet('web_agent_setup_ext_v1', '1');
@@ -786,7 +813,7 @@ async function requestCloudBrowserPermissions() {
 
     if (allowBtn) allowBtn.disabled = false;
 
-    const missing = getMissingRunPermissionsSync();
+    const missing = getMissingRunPermissionsSync({ requireExtension: pendingRunRequiresExtension });
     if (missing.length === 0) {
         const shouldAutoRun = pendingRunAfterPermissions;
         firstOpenSetupAcknowledged = true;
@@ -801,6 +828,7 @@ async function requestCloudBrowserPermissions() {
         }
         if (shouldAutoRun) {
             pendingRunAfterPermissions = false;
+            pendingRunRequiresExtension = false;
             closeCloudPermissionsModal(true);
             triggerBrowserWorkflow();
         } else if (extensionConnected) {
@@ -810,7 +838,7 @@ async function requestCloudBrowserPermissions() {
         }
     } else if (feedback) {
         feedback.className = 'api-feedback-msg api-feedback-error';
-        feedback.textContent = buildMissingPermissionsMessage(missing, false);
+        feedback.textContent = buildMissingPermissionsMessage(missing, false, pendingRunRequiresExtension);
         feedback.style.display = 'block';
     }
 }
@@ -1265,7 +1293,7 @@ function applyClientBrowserUi() {
             cloudNote.textContent = 'Extension connected — tasks run in an adjacent tab with your logins.';
         } else {
             cloudNote.style.display = remoteHosted ? 'block' : 'none';
-            cloudNote.textContent = 'Cloud ready, or open Permissions to download Extension (.zip) for real tabs.';
+            cloudNote.textContent = 'Guest Cloud Browser ready (no saved logins) — open Permissions to install Extension (.zip) once for real tabs with your logins.';
         }
     }
     if (permsBtn) permsBtn.style.display = remoteHosted ? 'inline-flex' : 'none';
@@ -2160,7 +2188,7 @@ async function refreshOpenBrowserStatus() {
             if (instructions) instructions.style.display = 'none';
             if (cloudNote) {
                 cloudNote.style.display = 'block';
-                cloudNote.textContent = 'Cloud ready, or open Permissions to download Extension (.zip) once for real tabs beside this page.';
+                cloudNote.textContent = 'Guest Cloud Browser ready (no saved logins), or open Permissions to download Extension (.zip) once for real tabs with your logins.';
             }
             badge.className = 'open-browser-status-badge status-ready';
             badge.textContent = 'Cloud Ready · Install Extension for Real Tabs';
@@ -2653,16 +2681,25 @@ function triggerBrowserWorkflow() {
         return;
     }
 
+    const needsLoggedInSession = taskRequiresLoggedInSession(directiveQuery);
+
     if (isRemoteHosted()) {
-        const missingPerms = getMissingRunPermissionsSync();
+        const missingPerms = getMissingRunPermissionsSync({ requireExtension: needsLoggedInSession });
         if (missingPerms.length > 0) {
             pendingRunAfterPermissions = true;
-            openCloudPermissionsModal(missingPerms);
-            showUiToast('Please grant all required permissions first.', 'warn');
+            pendingRunRequiresExtension = needsLoggedInSession && !extensionConnected;
+            openCloudPermissionsModal(missingPerms, { requireExtensionReason: pendingRunRequiresExtension });
+            showUiToast(
+                pendingRunRequiresExtension
+                    ? 'Install & connect the Extension once to use your already logged-in browser session.'
+                    : 'Please grant all required permissions first.',
+                'warn'
+            );
             return;
         }
     }
     pendingRunAfterPermissions = false;
+    pendingRunRequiresExtension = false;
 
     const ownApiToggle = document.getElementById('useOwnApiToggle');
     const useOwnApiRequested = Boolean(userApiKeysState.use_own_api || (ownApiToggle && ownApiToggle.checked));
@@ -2689,9 +2726,17 @@ function triggerBrowserWorkflow() {
     const backgroundCheckbox = document.getElementById('backgroundModeCheckbox');
     const isBackground = Boolean(backgroundCheckbox && backgroundCheckbox.checked);
     const openBrowserCheckbox = document.getElementById('useOpenBrowserCheckbox');
-    const useOpenBrowser = Boolean(openBrowserCheckbox && openBrowserCheckbox.checked);
-    const effectiveBackground = useOpenBrowser ? false : isBackground;
+    let useOpenBrowser = Boolean(openBrowserCheckbox && openBrowserCheckbox.checked);
     const remoteHost = isRemoteHosted();
+    if (!remoteHost && !extensionConnected && !useOpenBrowser && needsLoggedInSession) {
+        useOpenBrowser = true;
+        if (openBrowserCheckbox) {
+            openBrowserCheckbox.checked = true;
+            onOpenBrowserModeChanged();
+        }
+        showUiToast('Switched to Open Browser mode so your already logged-in session is used.', 'success');
+    }
+    const effectiveBackground = useOpenBrowser ? false : isBackground;
     const browserApiBase = getBrowserApiBaseUrl();
     const useExtensionBridge = Boolean(extensionConnected && (remoteHost || useOpenBrowser));
 

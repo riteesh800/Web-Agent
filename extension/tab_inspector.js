@@ -59,8 +59,23 @@
   };
 
   const getLabelForControl = (el) => {
-    const aria = el.getAttribute('aria-label') || el.getAttribute('title') || '';
+    const aria = el.getAttribute('aria-label') || el.getAttribute('data-tooltip') || el.getAttribute('title') || '';
     if (aria) return clean(aria, 80);
+    const labelledBy = el.getAttribute('aria-labelledby') || '';
+    if (labelledBy) {
+      try {
+        const parts = labelledBy
+          .split(/\s+/)
+          .map((id) => {
+            const ref = document.getElementById(id);
+            return ref ? (ref.innerText || ref.textContent || '') : '';
+          })
+          .filter(Boolean);
+        if (parts.length) return clean(parts.join(' '), 80);
+      } catch {
+        // Ignore
+      }
+    }
     const placeholder = el.getAttribute('placeholder') || '';
     let labelTxt = '';
     try {
@@ -86,7 +101,7 @@
     if (!q) return null;
     const all = walkAllElements();
     const sel = preferInput
-      ? 'input, textarea, select, [contenteditable="true"]'
+      ? 'input, textarea, select, [contenteditable="true"], [contenteditable=""], [contenteditable="plaintext-only"], [role="textbox"]'
       : 'button, a, input, textarea, select, [role="button"], [role="link"], [role="option"], [role="radio"], [role="checkbox"], [role="tab"], [role="menuitem"], [tabindex]';
     let best = null;
     let bestScore = -1;
@@ -159,9 +174,17 @@
     }
 
     const inputsOut = [];
-    const inputEls = all.filter(
-      (e) => e.matches && e.matches('input:not([type="hidden"]), textarea, select, [contenteditable="true"]') && isVisible(e)
-    );
+    const inputSelector = 'input:not([type="hidden"]), textarea, select, [contenteditable="true"], [contenteditable=""], [contenteditable="plaintext-only"], [role="textbox"]';
+    const rawInputEls = all.filter((e) => e.matches && e.matches(inputSelector) && isVisible(e));
+    const inputSet = new Set(rawInputEls);
+    const inputEls = rawInputEls.filter((e) => {
+      let cur = e.parentElement;
+      while (cur) {
+        if (inputSet.has(cur)) return false;
+        cur = cur.parentElement;
+      }
+      return true;
+    });
     for (const el of inputEls.slice(0, 35)) {
       const id = register(el);
       const [x, y] = getCoords(el);
@@ -200,7 +223,7 @@
       if (el.matches('input, textarea, select')) continue;
       const altImg = el.querySelector ? el.querySelector('img[alt]') : null;
       const txt = clean(
-        el.innerText || el.getAttribute('aria-label') || el.getAttribute('title') || (altImg && altImg.getAttribute('alt')) || '',
+        el.innerText || el.getAttribute('aria-label') || el.getAttribute('data-tooltip') || el.getAttribute('title') || (altImg && altImg.getAttribute('alt')) || '',
         100
       );
       if (!txt) continue;

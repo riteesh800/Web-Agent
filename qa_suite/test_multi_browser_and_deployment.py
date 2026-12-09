@@ -952,6 +952,161 @@ vm.runInNewContext(source, sandbox);
             self.assertIsNotNone(bridge)
             self.assertLessEqual(bridge.providers[0].timeout_s, 12.0)
 
+    def test_logged_in_session_tasks_require_extension_on_cloud_and_attach_locally(self):
+        from agent_core.navigation_driver import task_requires_logged_in_session
+
+        self.assertTrue(task_requires_logged_in_session('go to gmail(just search) and use already logged in gmail send email'))
+        self.assertTrue(task_requires_logged_in_session('open my already signed in github account and star repo'))
+        self.assertTrue(task_requires_logged_in_session('check orders using my existing account in this browser'))
+        self.assertFalse(task_requires_logged_in_session('Check latest AI news'))
+        self.assertFalse(task_requires_logged_in_session('Go to amazon.com and find smartphones'))
+
+        client = TestClient(build_server_app())
+        cloud_resp = client.get(
+            "/api/run?task=use+already+logged+in+github+to+star+repo&browser_mode=cloud&browser=edge"
+        )
+        self.assertEqual(cloud_resp.status_code, 200)
+        self.assertIn("Extension", cloud_resp.text)
+        self.assertIn("Cloud Browser", cloud_resp.text)
+
+        # Locally, isolated mode upgrades to attached for logged-in session tasks so existing browser logins are used.
+        with patch("backend.gateway.is_serverless_environment", return_value=False), \
+             patch("backend.gateway.ensure_edge_debugging_ready", side_effect=RuntimeError("remote-debugging-setup: DevToolsActivePort not found for Microsoft Edge")):
+            local_resp = client.get(
+                "/api/run?task=use+already+logged+in+outlook+to+check+inbox&browser_mode=isolated&browser=edge"
+            )
+            self.assertEqual(local_resp.status_code, 200)
+            self.assertIn("edge://inspect/#remote-debugging", local_resp.text)
+
+    def test_frontend_requires_extension_for_logged_in_session_tasks_even_when_cloud_ready(self):
+        node_bin = shutil.which("node")
+        if not node_bin:
+            self.skipTest("Node.js not available")
+
+        script_path = os.path.join(suite_directory, "frontend", "scripts", "orchestrator_ui.js")
+        node_script = r"""
+const assert = require('assert');
+const fs = require('fs');
+const vm = require('vm');
+
+const source = fs.readFileSync(process.argv[1], 'utf8');
+const elements = {};
+function makeEl(id) {
+    return {
+        id, value: '', checked: id === 'useOpenBrowserCheckbox', disabled: false, dataset: {},
+        textContent: '', innerHTML: '', className: '', title: '',
+        style: { display: (id.includes('Modal') ? 'none' : '') },
+        children: [], scrollTop: 0, scrollHeight: 0,
+        addEventListener() {}, appendChild(c) { this.children.push(c); },
+        focus() {}, scrollIntoView() {}, classList: { add() {}, remove() {}, toggle() {} },
+    };
+}
+[
+    'taskDirectiveInputBox', 'startExecutionButton', 'stopExecutionButton',
+    'liveTerminalCard', 'summaryDisplayCard', 'summaryContentContainer', 'summaryStatusHeading',
+    'humanVerificationCard', 'missingInfoWarningCard', 'logsDisplaySection',
+    'useOpenBrowserCheckbox', 'useOpenBrowserLabel', 'backgroundModeCheckbox',
+    'openBrowserSetupNotice', 'openBrowserStatusBadge', 'openBrowserTitleText',
+    'btnDownloadExtension', 'btnOpenLiveTab', 'btnOpenCloudPerms',
+    'btnOpenBrowserInspect', 'btnCopyEdgeInspect', 'btnRecheckBrowserStatus',
+    'cloudReadyNote', 'openBrowserInstructions', 'permissionStepsList',
+    'cloudPermissionsModal', 'cloudPermsFeedbackBox', 'btnAllowCloudPerms',
+    'modalExtensionCard', 'permExtBadge', 'btnModalDownloadExt', 'btnCopyModalExtUrl',
+    'modalExtInstallSteps', 'modalExtPageCode',
+    'permPopupBadge', 'permClipboardBadge',
+    'unsupportedBrowserBanner', 'unsupportedBrowserModal', 'toastContainer',
+    'navBrowserBadge', 'browserIdentityPill', 'browserIdentityDot', 'browserIdentityText',
+    'activeModelPill', 'activeModelPillText', 'liveActiveModelBadge', 'engineChainPill',
+    'taskHistoryContainer', 'taskHistoryList', 'authHeaderArea', 'btnOpenAuthModal', 'authUserPill',
+    'documentAuthLockBox', 'documentDropZone', 'useAttachedDocToggle',
+].forEach((id) => { elements[id] = makeEl(id); });
+
+const streams = [];
+const postedMessages = [];
+const windowListeners = {};
+const mockStorage = { web_agent_popup_granted: '1', web_agent_setup_ext_v1: '1' };
+
+class MockEventSource {
+    constructor(url) { this.url = url; streams.push(this); }
+    close() {}
+}
+
+const winObj = {
+    location: { hostname: 'web-agent-five.vercel.app', origin: 'https://web-agent-five.vercel.app', protocol: 'https:', href: 'https://web-agent-five.vercel.app/' },
+    addEventListener(evt, fn) {
+        if (!windowListeners[evt]) windowListeners[evt] = [];
+        windowListeners[evt].push(fn);
+    },
+    postMessage(data) { postedMessages.push(data); },
+    open() {
+        return { closed: false, focus() {}, close() { this.closed = true; }, location: { href: '' }, document: { open() {}, write() {}, close() {} } };
+    },
+};
+
+const sandbox = {
+    console, JSON, URL, encodeURIComponent, setTimeout, clearTimeout, Promise, Math, Date,
+    AbortController: global.AbortController,
+    marked: { parse: (t) => t },
+    EventSource: MockEventSource,
+    localStorage: {
+        getItem: (k) => (k in mockStorage ? mockStorage[k] : null),
+        setItem: (k, v) => { mockStorage[k] = String(v); },
+    },
+    navigator: {
+        userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/145.0.0.0 Safari/537.36 Edg/145.0.0.0',
+        permissions: { query: async () => ({ state: 'granted' }) },
+    },
+    window: winObj,
+    fetch: async () => ({ ok: true, json: async () => ({ ready: false, supported: true, cloud_browser_available: true, is_serverless: true }) }),
+    document: {
+        getElementById: (id) => elements[id] || null,
+        createElement: (t) => makeEl(t),
+        addEventListener() {},
+    },
+};
+
+vm.runInNewContext(source, sandbox);
+
+(async () => {
+    await sandbox.refreshOpenBrowserStatus();
+
+    // Even though popups & cloudBrowserAvailable are ready, a logged-in session task must NOT silently launch guest Cloud Browser.
+    elements.taskDirectiveInputBox.value = 'go to gmail and use already logged in gmail send email to user@example.edu';
+    sandbox.triggerBrowserWorkflow();
+    assert.strictEqual(streams.length, 0);
+    assert.strictEqual(elements.cloudPermissionsModal.style.display, 'block');
+    assert.ok(elements.cloudPermsFeedbackBox.textContent.includes('Extension'));
+
+    // Connecting the extension auto-runs the pending logged-in task inside the user's real browser tab.
+    (windowListeners.message || []).forEach((fn) => fn({
+        source: winObj,
+        origin: winObj.location.origin,
+        data: { source: 'web-agent-extension', type: 'WEB_AGENT_EXT_PONG', version: '1.0.0' },
+    }));
+    assert.strictEqual(elements.cloudPermissionsModal.style.display, 'none');
+    assert.ok(postedMessages.some((m) => m.type === 'WEB_AGENT_EXT_START' && m.payload.task.includes('already logged in')));
+
+    // Locally, when extension is not connected and Use Open Browser was unchecked, logged-in session tasks auto-enable attached mode.
+    sandbox.isTaskRunning = false;
+    vm.runInNewContext("extensionConnected = false;", sandbox);
+    winObj.location.hostname = '127.0.0.1';
+    winObj.location.origin = 'http://127.0.0.1:5000';
+    winObj.location.protocol = 'http:';
+    winObj.location.href = 'http://127.0.0.1:5000/';
+    elements.useOpenBrowserCheckbox.checked = false;
+    elements.taskDirectiveInputBox.value = 'open my already signed in github account';
+    sandbox.triggerBrowserWorkflow();
+    assert.strictEqual(elements.useOpenBrowserCheckbox.checked, true);
+    assert.strictEqual(streams.length, 1);
+    assert.ok(streams[0].url.includes('browser_mode=attached'));
+
+    console.log('LOGGED_IN_SESSION_GUARD_OK');
+})().catch((err) => { console.error(err); process.exit(1); });
+"""
+        proc = subprocess.run([node_bin, "-e", node_script, script_path], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, f"Frontend logged-in session guard failed:\n{proc.stdout}\n{proc.stderr}")
+        self.assertIn("LOGGED_IN_SESSION_GUARD_OK", proc.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

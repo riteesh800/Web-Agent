@@ -53,7 +53,7 @@ Respond with ONE raw JSON object (no markdown fences, no commentary outside JSON
 
 ALLOWED ACTIONS:
 1. {"type": "navigate", "url": "https://..."}
-   Go directly to a full URL in the current tab. Prefer official site homepages (e.g. https://www.amazon.com) rather than guessing unverified search URLs unless the site's URL format is known.
+   Go directly to a full URL in the current tab. Prefer official site homepages or direct authenticated web-app URLs (e.g., https://www.amazon.com, or the web app's main URL rather than a /about marketing page or Google search) — especially when the user asks to use an already logged-in service, even if they casually say "just search" or omit the domain. If EXISTING BROWSER TABS already shows that service open (for example with a specific account path like /u/1/), prefer that exact app origin/path.
 2. {"type": "click", "element_id": "el_12", "text_hint": "Search"}
    Click a link, button, tab, checkbox, or menu item from INTERACTIVE ELEMENTS. Always include both element_id and a short text_hint.
 3. {"type": "type", "element_id": "in_1", "text_hint": "Search Amazon", "value": "smartphones", "clear": true, "submit": true}
@@ -73,7 +73,7 @@ ALLOWED ACTIONS:
 10. {"type": "extract"}
     Read a fuller page text excerpt when snippets are truncated before calling finish.
 11. {"type": "pause_for_human_verification", "reason": "Describe CAPTCHA, 2FA/OTP, sign-in, or checkout confirmation clearly."}
-    CRITICAL RULE: If you see a CAPTCHA, human verification gate, 2FA/OTP prompt, account login gate requiring credentials you do not have, or final irreversible Checkout/Pay button, STOP acting immediately and emit ONLY this action.
+    CRITICAL RULE: If you see a CAPTCHA, human verification gate, 2FA/OTP prompt, an actual password/credential sign-in form with NO signed-in session available, or final irreversible Checkout/Pay button, STOP acting immediately and emit ONLY this action. Do NOT pause merely because a marketing/about page or search result shows a "Sign in" link — navigate to the web app's direct URL (or click "Open"/"Go to" app) first. If an Account Chooser ("Choose an account") shows already-signed-in accounts, click the active/requested signed-in account instead of pausing.
 12. {"type": "pause_for_missing_document_info", "prompt": "List exact missing fields needed from the user."}
     Emit ONLY when Attached Document Mode is enabled and a required form field cannot be answered from the document or user notes.
 13. {"type": "finish", "succeeded": true, "result": "Clear Markdown answer based ONLY on verified facts currently observed on the page."}
@@ -247,6 +247,7 @@ def _format_observation_prompt(
     document_block: Optional[str],
     user_notes: Sequence[str],
     tabs: Sequence[Dict[str, Any]],
+    open_tabs: Sequence[Dict[str, Any]] = (),
 ) -> str:
     """Format compact structured context for one stateless planner step."""
     lines: List[str] = [
@@ -286,6 +287,21 @@ def _format_observation_prompt(
         ]
         if tab_strs:
             lines.append("\nMANAGED TABS: " + ", ".join(tab_strs))
+
+    if open_tabs:
+        ref_lines = []
+        for ot in list(open_tabs)[:12]:
+            if not isinstance(ot, dict):
+                continue
+            ot_url = str(ot.get("url") or "").strip()[:140]
+            ot_title = str(ot.get("title") or "").strip()[:80]
+            if ot_url:
+                ref_lines.append(f"- {ot_title or '(untitled)'} [{ot_url}]")
+        if ref_lines:
+            lines.append(
+                "\nEXISTING BROWSER TABS (same browser/profile, URL reference only):\n"
+                + "\n".join(ref_lines)
+            )
 
     if history:
         hist_lines: List[str] = []
@@ -526,6 +542,7 @@ async def plan_extension_step(
     chat_history = payload.get("chat_history") if isinstance(payload.get("chat_history"), list) else []
     user_notes = payload.get("user_notes") if isinstance(payload.get("user_notes"), list) else []
     tabs = payload.get("tabs") if isinstance(payload.get("tabs"), list) else []
+    open_tabs = payload.get("open_tabs") if isinstance(payload.get("open_tabs"), list) else []
     cooldowns_in = payload.get("cooldown_providers") if isinstance(payload.get("cooldown_providers"), dict) else {}
     switch_count_in = max(0, _safe_int(payload.get("switch_count"), 0))
     api_keys = payload.get("api_keys") if isinstance(payload.get("api_keys"), dict) else None
@@ -604,6 +621,7 @@ async def plan_extension_step(
         document_block=document_block,
         user_notes=user_notes,
         tabs=tabs,
+        open_tabs=open_tabs,
     )
 
     image_part = _decode_screenshot(

@@ -3,6 +3,7 @@ import ctypes
 import functools
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -72,6 +73,9 @@ BROWSER_SPEED_DIRECTIVES = (
     "2. NAVIGATION, DATES & AVOIDING URL GUESSING:\n"
     "   - For simple search/read tasks on reliable search sites (`youtube.com/results?search_query=`, "
     "`google.com/search?q=`, `en.wikipedia.org/wiki/Special:Search?search=`), direct search URLs are great.\n"
+    "   - When asked to open or use a web application or an already logged-in service (even if the user casually says 'just search' or omits the domain), "
+    "navigate directly to that web app's authenticated URL (or check `list_tabs()` to see if a tab for that app/account path like `/u/1/` is already open in the browser) "
+    "rather than searching Google and clicking a `/about` or product marketing page that displays a generic 'Sign in' button.\n"
     "   - For Amazon (`https://www.amazon.com`) or interactive booking/checkout/food/travel sites, navigate to the site's root URL first and use its "
     "real search bar, location picker, and filters — NEVER invent deep URLs or guess date slugs from memory "
     "(check `datetime.date.today()` in Python whenever today's date is needed).\n\n"
@@ -92,6 +96,7 @@ BROWSER_SPEED_DIRECTIVES = (
     "select the requested Gmail account (or logged-in account), AND complete any follow-up OAuth consent / 'Continue' / 'Allow' / 'Confirm' buttons "
     "inside the popup, then wait ~1.5s and `switch_tab(main_tab)` to verify the main site is actually logged in.\n"
     "   - If a task asks to switch to a specific Gmail account (e.g. on Google Forms/Workspace), verify that exact email is active before submitting.\n"
+    "   - If an Account Chooser ('Choose an account') lists already-signed-in accounts, select the active/requested account instead of calling `pause_for_human_verification`.\n"
     "   - If Google Sign-In shows 'Couldn't sign you in' / 'This browser or app may not be secure', report that Open Browser mode with remote debugging enabled is required.\n\n"
     "5. PROXIMITY, BUDGET MATH & VISUAL / SEAT-MAP SELECTION:\n"
     "   - NEAREST PLACE: If the user asks for the nearest venue/mall/store/branch to a mentioned place, check location/area filters on the site, "
@@ -557,6 +562,25 @@ def _find_edge_executable() -> str:
     raise RuntimeError(
         "Microsoft Edge executable was not found. Please ensure Microsoft Edge, Google Chrome, or Brave is installed."
     )
+
+
+_LOGGED_IN_SESSION_PATTERNS = (
+    re.compile(r"\b(?:already|currently|existing)\s+(?:logged|signed)\s*-?\s*in\b", re.IGNORECASE),
+    re.compile(r"\b(?:logged|signed)\s*-?\s*in\s+(?:account|session|profile|browser|tab|user|mail|email|gmail|site|app)\b", re.IGNORECASE),
+    re.compile(r"\buse\s+(?:the\s+)?(?:already\s+)?(?:logged|signed)\s*-?\s*in\b", re.IGNORECASE),
+    re.compile(r"\bfrom\s+(?:my|the)\s+(?:already\s+)?(?:logged|signed)\s*-?\s*in\b", re.IGNORECASE),
+    re.compile(r"\buse\s+my\s+(?:existing\s+|current\s+)?(?:account|session|login|profile)\b", re.IGNORECASE),
+    re.compile(r"\b(?:in|on|using|use)\s+(?:this|that|the\s+same|current|my|open)\s+(?:specific\s+)?(?:chrome|edge|brave|browser)\b", re.IGNORECASE),
+    re.compile(r"\balready\s+(?:logged|signed)\b", re.IGNORECASE),
+)
+
+
+def task_requires_logged_in_session(task_text: Optional[str]) -> bool:
+    """Return True when a task explicitly asks to use an existing logged-in browser session."""
+    cleaned = (task_text or "").strip()
+    if not cleaned:
+        return False
+    return any(pattern.search(cleaned) for pattern in _LOGGED_IN_SESSION_PATTERNS)
 
 
 def normalize_browser_mode(browser_mode: Optional[str]) -> str:

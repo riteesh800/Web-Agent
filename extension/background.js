@@ -71,7 +71,9 @@ function guessInitialUrlFromTask(taskText) {
     return explicitUrlMatch[0].replace(/[.,;!?]+$/, '');
   }
 
-  const domainMatch = text.match(/\b([a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|org|net|io|ai|edu|gov|in|co\.uk|de|app|dev))\b/i);
+  // Strip email addresses (e.g. user@msrit.edu) so recipient domains are never treated as target websites.
+  const textWithoutEmails = text.replace(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi, ' ');
+  const domainMatch = textWithoutEmails.match(/\b([a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|org|net|io|ai|edu|gov|in|co\.uk|de|app|dev))\b/i);
   if (domainMatch) {
     const host = domainMatch[1].toLowerCase();
     const withWww = host.split('.').length === 2 ? `www.${host}` : host;
@@ -644,10 +646,12 @@ async function executeSingleAction(run, action) {
     const label = (prep && prep.label) || hint || targetId || 'input';
 
     let typedOk = false;
-    if (clear && prep && prep.ok && typeof prep.x === 'number' && typeof prep.y === 'number') {
+    if (prep && prep.ok && !prep.isSelect && typeof prep.x === 'number' && typeof prep.y === 'number') {
       try {
         await clickCoordsViaCdp(run, tabId, prep.x, prep.y);
-        await callInspector(tabId, 'domSetValue', [targetId, hint, '', { clear: true, submit: false }]);
+        if (clear) {
+          await callInspector(tabId, 'domSetValue', [targetId, hint, '', { clear: true, submit: false }]);
+        }
         if (value) {
           await sendCdpCommand(run, tabId, 'Input.insertText', { text: value }, 4000);
         }
@@ -727,8 +731,42 @@ async function waitForUserPauseResolution(run, kind, detailPayload) {
   });
 }
 
+async function collectOpenBrowserTabsContext(run) {
+  if (!chrome.tabs || typeof chrome.tabs.query !== 'function') {
+    return [];
+  }
+  try {
+    const queryOpts = typeof run.controllerWindowId === 'number' ? { windowId: run.controllerWindowId } : {};
+    const allTabs = await chrome.tabs.query(queryOpts);
+    const refs = [];
+    for (const tab of allTabs || []) {
+      if (!tab || typeof tab.id !== 'number') continue;
+      if (tab.id === run.controllerTabId || run.managedTabIds.has(tab.id)) continue;
+      const rawUrl = tab.url || tab.pendingUrl || '';
+      if (isRestrictedUrl(rawUrl)) continue;
+      let cleanUrl = rawUrl;
+      try {
+        const parsed = new URL(rawUrl);
+        cleanUrl = `${parsed.origin}${parsed.pathname || '/'}`;
+      } catch (_err) {
+        continue;
+      }
+      refs.push({
+        tab_id: tab.id,
+        title: String(tab.title || '').trim().slice(0, 80),
+        url: cleanUrl.slice(0, 140),
+      });
+      if (refs.length >= 12) break;
+    }
+    return refs;
+  } catch (_err) {
+    return [];
+  }
+}
+
 async function requestNextPlanStep(run, observation) {
   const endpoint = `${run.apiBase}/api/extension/step`;
+  const openTabs = await collectOpenBrowserTabsContext(run);
   const payload = {
     task: run.task,
     step: run.step,
@@ -746,6 +784,7 @@ async function requestNextPlanStep(run, observation) {
     api_keys: run.apiKeys || {},
     use_own_api: Boolean(run.useOwnApi),
     tabs: Array.from(run.managedTabIds).map((id) => ({ tab_id: id, active: id === run.activeTabId })),
+    open_tabs: openTabs,
   };
 
   const resp = await fetch(endpoint, {

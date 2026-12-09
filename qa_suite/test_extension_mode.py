@@ -173,6 +173,9 @@ class TestExtensionPlannerAndEndpoint(unittest.TestCase):
                                 "items": [],
                                 "text_excerpt": "Amazon homepage",
                             },
+                            "open_tabs": [
+                                {"tab_id": 77, "title": "Inbox - work@company.org", "url": "https://mail.google.com/mail/u/1/"},
+                            ],
                             "screenshot_base64": "aGVsbG8=",
                             "screenshot_mime": "image/jpeg",
                             "document": {"enabled": True, "name": "profile.txt", "content": "Full Name: Alex Rivera"},
@@ -198,6 +201,7 @@ class TestExtensionPlannerAndEndpoint(unittest.TestCase):
         self.assertIsInstance(user_part.content, list)
         self.assertIsInstance(user_part.content[1], BinaryContent)
         self.assertIn("Alex Rivera", user_part.content[0])
+        self.assertIn("https://mail.google.com/mail/u/1/", user_part.content[0])
 
     def test_step_endpoint_validates_errors(self):
         client = TestClient(build_server_app())
@@ -266,6 +270,14 @@ vm.runInNewContext(bgSrc, bgCtx);
 assert.strictEqual(bgCtx.guessInitialUrlFromTask('Go to amazon.com and find smartphones'), 'https://www.amazon.com/');
 assert.strictEqual(bgCtx.guessInitialUrlFromTask('Open https://github.com/trending now'), 'https://github.com/trending');
 assert.strictEqual(bgCtx.guessInitialUrlFromTask('Find today AI news'), 'about:blank');
+assert.strictEqual(
+  bgCtx.guessInitialUrlFromTask('go to gmail and use already logged in gmail send email to meera_ak@msrit.edu containing hi'),
+  'about:blank'
+);
+assert.strictEqual(
+  bgCtx.guessInitialUrlFromTask('email summary to ops@acme.org using my open session'),
+  'about:blank'
+);
 
 // 2. Verify frontend orchestrator_ui.js extension message bridge end-to-end
 const uiSrc = fs.readFileSync(path.join(process.cwd(), 'frontend/scripts/orchestrator_ui.js'), 'utf8');

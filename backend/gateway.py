@@ -72,6 +72,7 @@ from agent_core.navigation_driver import (
     open_edge_inspect_page,
     prepare_agent_workspace,
     resolve_browser_id,
+    task_requires_logged_in_session,
 )
 from browser_use import Agent
 
@@ -964,6 +965,22 @@ async def browser_agent_stream(incoming_call):
 
     if is_serverless_environment() and browser_mode == "isolated" and ConfigRegistry.lookup_secret("BROWSER_USE_API_KEY"):
         browser_mode = "cloud"
+
+    if not is_serverless_environment() and browser_mode == "isolated" and task_requires_logged_in_session(goal_directive):
+        browser_mode = "attached"
+
+    if browser_mode == "cloud" and task_requires_logged_in_session(goal_directive):
+        browser_label = get_browser_spec(requested_browser_id)["label"]
+        cloud_session_msg = (
+            f"This task asks to use an account already logged in inside {browser_label}, "
+            "which Cloud Browser cannot access (Cloud Browser runs in an isolated remote guest session with no saved logins). "
+            "Open Permissions above → Download Extension (.zip) once, load it in your browser, and refresh so tasks run in a real tab beside Web Agent with your logins."
+        )
+
+        async def _cloud_session_guard_stream():
+            yield f"data: {json.dumps({'type': 'error', 'text': cloud_session_msg})}\n\n"
+            yield f"data: {json.dumps({'type': 'done'})}\n\n"
+        return StreamingResponse(_cloud_session_guard_stream(), media_type="text/event-stream")
 
     effective_background = False if browser_mode == "attached" else is_background
     user = resolve_user_from_request(incoming_call)
